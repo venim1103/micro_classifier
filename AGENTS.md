@@ -31,10 +31,12 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§475 (2026-12-05) for the whole-repository review,
-GitHub Actions CI setup (`07ec29e`) and low-blast-radius fixes (`sim/rover.py`,
-`teacher/vela_int8.py`). Historical checkpoints §§1-473 are indexed through the
-[REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
+Read [REVIEW.md][review] §474-§476 (2026-12-05) for the whole-repository review
+and completed hygiene checkpoints: doc refresh (`0f49b74`), GitHub Actions CI
+(`07ec29e`), low-blast-radius fixes (`9a9c413`), and fast core test split
+(`112232a`: `tests/test_rules.py`, `tests/test_rover_core.py`). Historical
+checkpoints §§1-473 are indexed through the [REVIEW.md][review] Reading Map; do
+not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
@@ -44,13 +46,13 @@ GitHub Actions CI setup (`07ec29e`) and low-blast-radius fixes (`sim/rover.py`,
    admitted. Independent Q0-Q4 setup/source/coverage/error/timing evidence is
    still missing—do not substitute additional synthetic preflight guards or
    duplicate `sim/diagnostics.py` reports for acceptance evidence.
-2. Complete the remaining hygiene item from [REVIEW.md][review] §474: separate
-   fast core simulator/rules/navigation/labels tests from heavy synthetic-audit
-   tests in `tests/test_sim.py` (and update `.github/workflows/ci.yml` so fast
-   core sim tests run alongside interface/export/teacher checks).
-3. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
+2. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
    licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
    and deferred learned/D4/SC18 work.
+3. Fast iteration loop: `python -m pytest -q --ignore=tests/test_sim.py` runs
+   1,167 core tests (interface/C/Arm, rules, rover core, labels, export,
+   teacher) in ~38 s in CI; full root gate remains `python -m pytest -q &&
+   ruff check . && git diff --check`.
 
 Detailed milestones, failed checks, approvals and spent ledgers belong in
 [DESIGN.md][design] §12 and dated [REVIEW.md][review] sections, not here.

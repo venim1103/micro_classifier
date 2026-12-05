@@ -894,6 +894,29 @@ scaffolding (`sim/diagnostics.py`, `tests/test_sim.py`).
   simulator/rules/navigation/labels tests out of `tests/test_sim.py` so core
   iteration runs in seconds.
 
+## 476. Fast Core Simulator and Rules Test Split (2026-12-05)
+
+- **Extracted fast test modules (`112232a`):** Moved all `sim/rules.py` tests
+  into `tests/test_rules.py` (572 lines) and all `sim/labels.py` plus core
+  `sim/rover.py` physics, ToF, rollout and wire tests into
+  `tests/test_rover_core.py` (1,026 lines), removing 1,571 lines and unused
+  imports from `tests/test_sim.py`. Updated `.github/workflows/ci.yml` job
+  labels so fast core tests run alongside interface/C/Arm, export and teacher
+  checks (`pytest --ignore=tests/test_sim.py`).
+- **Failed check retained:** Initial `mcp-ci-test` CI run `#47536350572`
+  (`fbeee8d`) failed Ruff lint with 4 `F401`/`F811` errors on the now-unused
+  top-level `import hashlib` in `tests/test_sim.py`; `Synthetic Diagnostics &
+  Audit Tests` passed (5,517 passed in 152.3 s). Removed the unused import.
+- **Verification:** GitHub Actions CI run `#47537016379` on `mcp-ci-test`
+  (`fddefd1`) passed both jobs: `Lint, C/Arm & Fast Core Tests` passed Ruff
+  lint, `git diff --check`, Arm GCC checks and **1,167 passed + 1 known QDQ
+  xfail in 38.15 s**; `Synthetic Diagnostics & Audit Tests` passed **5,517
+  passed in 131.89 s** (total 6,684 passed, zero lost tests).
+- **Status and Next Actions:** All four hygiene items queued in §474
+  (documentation refresh, GitHub Actions CI, low-blast-radius defect fixes,
+  fast core test split) are complete. All qualification and admission flags
+  remain false; awaiting user direction for the next product phase.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

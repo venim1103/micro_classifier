@@ -980,7 +980,7 @@ field-selection, combined and final-closure controls.
 [receipt-history-segment-extent-review]: ../review/428-432.md#470-preflight-nested-receipt-history-before-owner-hashing-2026-11-19
 [detached-receipt-history-review]: ../review/428-432.md#471-preflight-detached-owned-receipt-histories-2026-11-19
 [detached-integration-source-review]: ../review/428-432.md#472-close-detached-native-integration-source-before-publication-2026-11-19
-[closing-arithmetic-extent-review]: ../../REVIEW.md#473-preflight-closing-native-arithmetic-report-extent-2026-11-19
+[closing-arithmetic-extent-review]: ../review/428-432.md#473-preflight-closing-native-arithmetic-report-extent-2026-11-19
 [motion-live-observation-review]: ../review/428-432.md#451-preflight-live-motion-snapshot-observations-2026-11-19
 [motion-live-words-review]: ../review/428-432.md#453-preflight-live-motion-snapshot-native-words-2026-11-19
 [receipt-history-extent-review]: ../review/413-417.md#415-bounded-receipt-history-prehash-validation-2026-11-17

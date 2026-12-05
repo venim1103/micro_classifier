@@ -1,8 +1,10 @@
 # Micro Classifier Design
 
-Status: Proposed design; host-side teacher tooling started (§4).  
-Research date: 2026-10-13; revised after the independent [review](REVIEW.md) and
-its second update (2026-10-14).  
+Status: Proposed design; active three-question rules-first rover pilot in
+host simulation (§1, §2, §12); host-side wire/C11 references, ONNX/QDQ probes,
+ST dry-run runner and teacher tooling implemented.  
+Research date: 2026-10-13; revised after the independent [review](REVIEW.md)
+updates (2026-10-14 §12, 2026-10-19 §70, 2026-11-05 §144, 2026-12-05 §474).  
 Target: STM32N6 with Neural-ART, initially an N657 development board.
 
 This document records the feasibility findings, recommended architecture, and
@@ -16,10 +18,11 @@ Decision implementations and ST tooling, and the corrections from
 Hardware and software constraints below are source-verified. Architecture,
 memory budgets, and milestone gates are proposals, not measured results or
 approved product requirements unless explicitly confirmed in §2. Project
-measurements cover teacher precision/resources (§4) and synthetic simulator
-smoke episodes (§7). No
-student training, ST compiler execution, firmware build, or physical-board
-benchmark has been performed.
+measurements cover host teacher precision/resources (§4), CPU ONNX/QDQ probes
+(§12 M1a), host/Arm object-level C reference builds (`interface/reports/`), and
+quarantined synthetic simulator/rules diagnostics (§7). No qualified rules
+baseline, reviewed task dataset, student training, ST compiler execution, linked
+firmware image, or physical-board benchmark has been performed.
 
 
 ## Reading Map

@@ -5,7 +5,8 @@ Review date: 2026-10-13. Update 2 (2026-10-14, §12) covers the robot
 decision-module clarification and an external AI analysis; it corrects F1, F2,
 and §7.2 in place. Update 3 (2026-10-19, §70) is a whole-repository code,
 design and process review. Section 71 records the subsequent independent code
-repairs; product decisions remain deferred.
+repairs; product decisions remain deferred. Update 4 (2026-12-05, §474) is a
+whole-repository static code, architecture and governance review at `c9e89bd`.
 Scope: feasibility, verification of design claims, landscape changes, design
 gaps, alternatives, risks, and concrete next steps.
 
@@ -93,8 +94,11 @@ Read the relevant chapter and newest checkpoint, not the entire archive.
 - [Checkpoints 403-407][chapter-review-48]
 - [Checkpoints 408-412][chapter-review-49]
 - [Checkpoints 413-417][chapter-review-50]
+- [Checkpoints 418-422][chapter-review-51]
+- [Checkpoints 423-427][chapter-review-52]
+- [Checkpoints 428-473][chapter-review-53] (existing archive path `428-432.md` retained for link stability)
 
-Checkpoints 418 onward remain below. The original source bibliography is linked
+Checkpoints 474 onward remain below. The original source bibliography is linked
 under Sources.
 [Original cloud harness handoff (§311)][cloud-harness-handoff] preserves
 restart context; the newest checkpoint identifies next bounded work.
@@ -791,17 +795,76 @@ repeated historical handoffs.
 
 ## 473. Preflight Closing Native Arithmetic Report Extent (2026-11-19)
 
-From clean pushed0c4f86e, a129-segment report or an eleventh stage appended
-during the closing source read reached the report copy:2FAIL6.99s. Reuse
-the initial segment/stage extent check before the closing copy, using the
-previously validated source count. Content bindings and arithmetic checks
-are unchanged. No added read/copy/digest or arithmetic.
-Focused/related<=60s:63PASS1.78s. Root<=360s `python -m pytest -q
---durations=10 && ruff check . && git diff --check` PASS6677/known QDQ1
-xfail/77 warnings183.38s. Pylance syntax, changed format, Ruff, whitespace
-and tested hashes pass. Intact472 archived with its heading and topic link.
-Flags false, guard UNKNOWN. Recheck the ordered evidence queue without
-repeating completed reports or substituting fixtures for acceptance evidence.
+[Complete unchanged checkpoint][review-473-preserved] is preserved in the archive.
+
+## 474. Whole-Repository Code, Architecture and Governance Review (2026-12-05)
+
+Read-only static review of `main` at `c9e89bd` (164 files, clean worktree, no
+open issues/PRs, no GitHub Actions workflows). No code suite, sanitizer or
+compiler check was rerun; test counts/timings below are cited from §473.
+
+**Verdict:** The protocol/C11 reference core, ONNX/QDQ probes, ST dry-run
+harness and hash-locked devcontainer are solid host foundations, but since the
+2026-11-05 priority reset (§144) nearly 300 checkpoints (§179-§473) accumulated
+in-process dict/hash preflight guards inside `sim/diagnostics.py` and
+`tests/test_sim.py` while the rules baseline, firmware, export and CI stayed
+stationary. All qualification/admission flags remain false.
+
+**Key Findings:**
+
+- **Strategic drift and monolithic bloat (`sim/diagnostics.py`, `tests/test_sim.py`,
+  `sim/rover.py`):** `sim/diagnostics.py` reached 25,722 lines (1.05 MB, 160+
+  private helpers) and `tests/test_sim.py` reached 49,466 lines (1.90 MB; §473
+  reports 6,677 tests in 183-238 s). `sim/rover.py` carries nine `capture_*`
+  step flags and diagnostic dict-assembly hooks inside core physics/sensing
+  (`RoverEnv`, `tof_directions`, `integrate`). Meanwhile `sim/rules.py` has zero
+  commits since `86a4af9` (2026-11-06) and `firmware/` has zero commits since
+  `c78925d` (2026-10-20).
+- **Rules baseline gaps and latent bugs (`sim/rules.py`, `sim/rover.py`,
+  `sim/catalogue.json`):** The 2026-10-20 diagnostic report remains at 4/8
+  successes, 2 timeouts (`obstacle`, 400 ticks), 2 collisions (`slalom`) and 25
+  false-clear disagreements vs the ideal reference. `host_action()`
+  (`sim/rules.py:345-349`) forces zero speed whenever `|bearing| > fov/2`;
+  `decide()` checks 1-D radial column minima without turning swept-footprint
+  margins and uses overlapping sectors (`[0,1,2]`, `[2,3,4,5]`, `[5,6,7]`)
+  diverging from `sim/catalogue.json:18` (`centre=[3,4]`); `_registered_columns()`
+  requires zero odometry latency and rejects frames with any empty reprojected
+  column. `sim/rover.py:2050` (`with_wire_frames`) has a latent
+  `UnboundLocalError` on metadata records without an `"observation"` key.
+  `sim/catalogue.json` still declares legacy `catalogue_version: 0` with `mode`.
+- **Embedded C reference gaps (`firmware/`, `interface/`):** C11 codec, history,
+  math and head references are heap-free with strict IEEE-754 and fast-math
+  guards, but `mc_v0_assemble_decision` (`firmware/micro_classifier_assembly.c:17-19`)
+  is hardcoded to legacy 4-head catalogue 0 (`answer_mask == 15`), rejects active
+  catalogue 1 (`answer_mask == 7`), and performs redundant double-encode plus
+  decode. `mc_v0_dense_head` (`firmware/micro_classifier_heads.c:56`) allocates
+  `double partials[257]` (2,056 bytes) on the stack (tracked as I3); full
+  call-chain stack remains unmeasured. `interface/golden_vectors.json` lacks a
+  100-byte active catalogue-1 `OK` vector, and `firmware/` has no C rules path.
+- **Export, teacher and CI gaps (`export/`, `teacher/`, `.devcontainer/`):**
+  `export/m1a.py` and `export/st_compile.py` are ready for user-side ST Edge AI
+  Core 4.0.1 runs; the transformer QDQ probe remains an expected numerical
+  failure (`0.207 > 0.15`). `teacher/vela_int8.py` lacks `teacher/d3_int8.py`'s
+  manifest hash verification, disk-headroom guard and isolated module loading
+  (it mutates global `sys.path`). `teacher/label_pipeline.py:71-104` hardcodes
+  the excluded `mode` question, and full-history prompt budgets (>2,048 tokens)
+  remain unresolved. No `.github/workflows/` CI exists.
+- **Governance and doc decay (`AGENTS.md`, `REVIEW.md`, `DESIGN.md`):**
+  `AGENTS.md` grew to 939 lines with 622 lines of appended checkpoints in
+  `Current Work`; `REVIEW.md` exceeded 1,000 lines with a Reading Map stopping
+  at §417; `docs/review/428-432.md` holds §428-§473 (path retained for 82
+  existing links); `DESIGN.md`'s top status header lagged completed host/Arm/
+  export/rules artifacts.
+
+**This Checkpoint and Next Actions:** Intact §473 archived into
+`docs/review/428-432.md` with its design link rebased; `REVIEW.md` Reading Map,
+`AGENTS.md` Current Work and `DESIGN.md` status header refreshed. Docs only; no
+code suite rerun, no qualification/admission flags changed. Queued follow-up
+steps (in bounded increments): (1) fix low-blast-radius code defects
+(`with_wire_frames`, catalogue-1 assembly/golden vector, `vela_int8` safety
+parity), (2) add GitHub Actions CI (`ruff`, fast `pytest`, host/Arm C build
+checks), and (3) separate fast core tests/modules from heavy synthetic-audit
+scaffolding (`sim/diagnostics.py`, `tests/test_sim.py`).
 
 ## Sources
 
@@ -1025,3 +1088,4 @@ repeating completed reports or substituting fixtures for acceptance evidence.
 [review-470-preserved]: docs/review/428-432.md#470-preflight-nested-receipt-history-before-owner-hashing-2026-11-19
 [review-471-preserved]: docs/review/428-432.md#471-preflight-detached-owned-receipt-histories-2026-11-19
 [review-472-preserved]: docs/review/428-432.md#472-close-detached-native-integration-source-before-publication-2026-11-19
+[review-473-preserved]: docs/review/428-432.md#473-preflight-closing-native-arithmetic-report-extent-2026-11-19

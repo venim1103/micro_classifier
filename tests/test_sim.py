@@ -49388,6 +49388,19 @@ def test_wire_export_encodes_current_host_inputs_and_unknown_health():
         assert encode_state(packet) == frame
 
 
+def test_wire_export_handles_metadata_without_observation():
+    from interface.protocol import decode_state
+
+    records, _ = rollout(RoverEnv(Config(max_ticks=1)))
+    metadata = {key: value for key, value in records[0].items() if key != "observation"}
+    exported = with_wire_frames([metadata, *records[1:]])
+    assert exported[0]["wire_contract"]["state_frame_bytes"] == 92
+    assert "state_frame_hex" not in exported[0]
+    frame = bytes.fromhex(exported[1]["state_frame_hex"])
+    assert len(frame) == 92
+    decode_state(frame)
+
+
 def test_wire_state_excludes_truth_action_tof_and_history():
     records, _ = rollout(RoverEnv(Config(max_ticks=2)))
     changed = deepcopy(records)

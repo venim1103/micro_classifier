@@ -866,6 +866,34 @@ parity), (2) add GitHub Actions CI (`ruff`, fast `pytest`, host/Arm C build
 checks), and (3) separate fast core tests/modules from heavy synthetic-audit
 scaffolding (`sim/diagnostics.py`, `tests/test_sim.py`).
 
+## 475. GitHub Actions CI and Low-Blast-Radius Defect Fixes (2026-12-05)
+
+- **CI workflow (`07ec29e`, `.github/workflows/ci.yml`):** Added two-job GitHub
+  Actions workflow using hash-locked CPU dependencies from
+  `.devcontainer/requirements.lock` (`--require-hashes`) and
+  `gcc-arm-none-eabi`. Initial `mcp-ci-test` run `#47533865454` passed: `ruff
+  check .`, `git diff --check`, 923 non-sim tests + 1 known QDQ xfail (33.9 s),
+  and 5,754 simulator tests (258.5 s).
+- **`sim/rover.py` (`with_wire_frames`):** Replaced `len(frame)` in the
+  metadata branch with `HEADER.size + STATE.size + CRC.size`, fixing a latent
+  `UnboundLocalError` when metadata records omit `"observation"`. Added
+  `test_wire_export_handles_metadata_without_observation`.
+- **`teacher/vela_int8.py`:** Added `APPROVED_REVISIONS` pin enforcement and
+  `(20 + 20) GiB` free-disk headroom check in `download()`, pre-import file
+  existence checks before `sys.path` insertion in `release_modules()`, and
+  weight shard path-traversal validation in `_weight_map()`. Added 6 unit tests
+  in `tests/test_vela_int8.py`.
+- **C assembly/golden vector disposition:** Left `firmware/micro_classifier_assembly.c`
+  and `interface/golden_vectors.json` unchanged because `tests/test_interface.py`
+  explicitly locks `mc_v0_assemble_decision` to 4-head catalogue 0 (neural
+  heads) and already tests 100-byte catalogue-1 `OK` framing (`rules_decision`).
+- **Verification:** GitHub Actions CI run `#47534625015` on `mcp-ci-test`
+  (`e7a0a43`) passed: 929 non-sim + 5,755 sim = 6,684 passed, 1 known QDQ
+  xfail, Ruff lint, `git diff --check`, and Arm Cortex-M55 compile checks.
+  All qualification and admission flags remain false. Next: split fast core
+  simulator/rules/navigation/labels tests out of `tests/test_sim.py` so core
+  iteration runs in seconds.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

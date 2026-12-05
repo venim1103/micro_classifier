@@ -2027,13 +2027,17 @@ def state_from_observation(observation):
 def with_wire_frames(records):
     """Return logs with exact state bytes; never fabricate model decisions."""
     from interface.protocol import (
+        CRC,
+        HEADER,
         PROFILE_ID,
         PROFILE_VERSION,
         PROTOCOL_VERSION,
         SCHEMA_VERSION,
+        STATE,
         encode_state,
     )
 
+    state_frame_bytes = HEADER.size + STATE.size + CRC.size
     exported = []
     for record in records:
         entry = dict(record)
@@ -2047,7 +2051,7 @@ def with_wire_frames(records):
                 "schema_version": SCHEMA_VERSION,
                 "profile_id": PROFILE_ID,
                 "profile_version": PROFILE_VERSION,
-                "state_frame_bytes": len(frame),
+                "state_frame_bytes": state_frame_bytes,
                 "decision_frames": False,
                 "health": "unknown, not simulated",
                 "tof_history": "module-side observation only",

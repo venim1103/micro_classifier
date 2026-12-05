@@ -31,10 +31,10 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474 (2026-12-05) for the whole-repository code,
-architecture and governance review and intact §473 archival. Historical
-checkpoints §§1-473 are indexed through the [REVIEW.md][review] Reading Map; do
-not append historical checkpoint logs here.
+Read [REVIEW.md][review] §474-§475 (2026-12-05) for the whole-repository review,
+GitHub Actions CI setup (`07ec29e`) and low-blast-radius fixes (`sim/rover.py`,
+`teacher/vela_int8.py`). Historical checkpoints §§1-473 are indexed through the
+[REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
@@ -44,12 +44,10 @@ not append historical checkpoint logs here.
    admitted. Independent Q0-Q4 setup/source/coverage/error/timing evidence is
    still missing—do not substitute additional synthetic preflight guards or
    duplicate `sim/diagnostics.py` reports for acceptance evidence.
-2. Execute the queued engineering hygiene steps recorded in [REVIEW.md][review]
-   §474 in bounded increments: (a) fix concrete low-blast-radius defects
-   (`sim/rover.py` `with_wire_frames`, catalogue-1 C assembly/golden vector,
-   `teacher/vela_int8.py` manifest/isolation parity), (b) add GitHub Actions CI,
-   and (c) separate fast core modules/tests from heavy synthetic-audit
-   scaffolding (`sim/diagnostics.py`, `tests/test_sim.py`).
+2. Complete the remaining hygiene item from [REVIEW.md][review] §474: separate
+   fast core simulator/rules/navigation/labels tests from heavy synthetic-audit
+   tests in `tests/test_sim.py` (and update `.github/workflows/ci.yml` so fast
+   core sim tests run alongside interface/export/teacher checks).
 3. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
    licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
    and deferred learned/D4/SC18 work.

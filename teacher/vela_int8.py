@@ -18,6 +18,7 @@ import contextlib
 import functools
 import importlib
 import json
+import shutil
 import sys
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from torch import nn
 
 REPO_ID = "vllm-sr/Vela-2.0-9B"
 REVISION = "068425bb145c05884a98b870c219047da22d9aea"
+APPROVED_REVISIONS = frozenset({REVISION})
 RELEASE_FILES = [
     "config.json",
     "calibration.json",
@@ -58,9 +60,15 @@ EMBEDDING_KEY = "backbone.embed_tokens.weight"
 
 
 def download(revision: str = REVISION) -> Path:
-    """Fetch the pinned release into the Hugging Face cache and return its directory."""
-    from huggingface_hub import snapshot_download
+    """Fetch only the pinned release, retaining at least 20 GiB free."""
+    from huggingface_hub import constants, snapshot_download
 
+    if revision not in APPROVED_REVISIONS:
+        raise ValueError(f"unapproved revision: {revision}")
+    cache = Path(constants.HF_HUB_CACHE)
+    existing = next(item for item in (cache, *cache.parents) if item.exists())
+    if shutil.disk_usage(existing).free < (20 + 20) * 1024**3:
+        raise OSError("download requires 20 GiB headroom plus 20 GiB free")
     return Path(
         snapshot_download(REPO_ID, revision=revision, allow_patterns=RELEASE_FILES)
     )
@@ -68,9 +76,14 @@ def download(revision: str = REVISION) -> Path:
 
 def release_modules(path: Path):
     """Import (configuration_vela2, modeling_vela2, vela2_inference) from a release."""
-    if str(path) not in sys.path:
-        sys.path.insert(0, str(path))
+    root = Path(path).resolve()
     names = ("configuration_vela2", "modeling_vela2", "vela2_inference")
+    for name in names:
+        module_path = root / f"{name}.py"
+        if not module_path.is_file():
+            raise FileNotFoundError(f"missing release module: {module_path}")
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
     return tuple(importlib.import_module(name) for name in names)
 
 
@@ -155,7 +168,15 @@ class HostEmbedding(nn.Module):
 
 def _weight_map(path: Path) -> dict[str, str]:
     index = json.loads((path / "model.safetensors.index.json").read_text())
-    return index["weight_map"]
+    weight_map = index["weight_map"]
+    for shard in set(weight_map.values()):
+        if (
+            not isinstance(shard, str)
+            or Path(shard).name != shard
+            or shard in ("", ".", "..")
+        ):
+            raise ValueError(f"unsafe weight shard path: {shard}")
+    return weight_map
 
 
 def load_model(path, device="cuda", group_size=128):

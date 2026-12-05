@@ -14,6 +14,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect Scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_sim: ${{ steps.filter.outputs.run_sim }}
+      run_c_audit: ${{ steps.filter.outputs.run_c_audit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Classify changed files
+        id: filter
+        run: |
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ] || [ "${GITHUB_REF}" = "refs/heads/main" ]; then
+            echo "run_sim=true" >> "$GITHUB_OUTPUT"
+            echo "run_c_audit=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          BASE="origin/main"
+          CHANGED="$(git diff --name-only "${BASE}...HEAD" || true)"
+          echo "Changed files relative to ${BASE}:"
+          echo "${CHANGED}"
+          if echo "${CHANGED}" | grep -qE '^(sim/(diagnostics|rover|navigation)\.py|tests/test_sim\.py|\.devcontainer/)'; then
+            echo "run_sim=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_sim=false" >> "$GITHUB_OUTPUT"
+          fi
+          if echo "${CHANGED}" | grep -qE '^(firmware/|interface/|\.github/workflows/ci\.yml)'; then
+            echo "run_c_audit=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_c_audit=false" >> "$GITHUB_OUTPUT"
+          fi
+
   lint-and-core:
     name: Lint, C/Arm & Fast Core Tests
     runs-on: ubuntu-latest
@@ -52,8 +87,85 @@ jobs:
       - name: Run fast pytest suite (interface, C/Arm, rules, rover core, export, teacher)
         run: python -m pytest -q --ignore=tests/test_sim.py
 
+  c-static-and-audit:
+    name: C Static Analysis & Cortex-M55 Build Audit
+    needs: changes
+    if: needs.changes.outputs.run_c_audit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Arm Cortex-M toolchain and Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-arm-none-eabi \
+            clang \
+            gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi
+
+      - name: GCC -fanalyzer static analysis on firmware C references
+        run: |
+          for src in firmware/*.c; do
+            echo "=== gcc -fanalyzer: ${src} ==="
+            gcc -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
+              -Wshadow -fanalyzer -Ifirmware/include -fsyntax-only "${src}"
+          done
+
+      - name: Clang strict syntax and warning check on firmware C references
+        run: |
+          for src in firmware/*.c; do
+            echo "=== clang: ${src} ==="
+            clang -std=c11 -O2 -Wall -Wextra -Werror -pedantic \
+              -Wshadow -Ifirmware/include -fsyntax-only "${src}"
+          done
+
+      - name: Run host + Cortex-M55 build audit (-O0, -O2, -Os)
+        run: |
+          python -m interface.build_audit \
+            --output /tmp/ci-build-audit/report.json \
+            --work-dir /tmp/ci-build-audit/work \
+            --assembly-reference
+
+      - name: Publish Cortex-M55 footprint and stack summary
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("/tmp/ci-build-audit/report.json").read_text())
+          lines = [
+              "### Cortex-M55 Object Size & Stack Audit (`-Os` / `-O2`)",
+              "",
+              "| Source | Opt | `.text` (B) | `.rodata` (B) | Max Function Stack (B) | Dynamic Stack |",
+              "| --- | --- | ---: | ---: | ---: | --- |",
+          ]
+          for obj in report["objects"]:
+              if obj["target"] != "arm" or obj["optimization"] not in ("-Os", "-O2"):
+                  continue
+              sec = {s["name"]: s["bytes"] for s in obj["sections"]}
+              dyn = ", ".join(obj["unbounded_dynamic_functions"]) or "none"
+              lines.append(
+                  f"| `{obj['source']}` | `{obj['optimization']}` "
+                  f"| {sec.get('.text', 0)} | {sec.get('.rodata', 0)} "
+                  f"| {obj['max_reported_function_stack_bytes']} | {dyn} |"
+              )
+              assert not obj["unbounded_dynamic_functions"], f"Unbounded dynamic stack in {obj['source']}"
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(Path(__import__("os").environ["GITHUB_STEP_SUMMARY"]), "a") as fh:
+              fh.write(summary)
+          PY
+
   sim-tests:
     name: Synthetic Diagnostics & Audit Tests
+    needs: changes
+    if: needs.changes.outputs.run_sim == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

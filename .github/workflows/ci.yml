@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   lint-and-core:
-    name: Lint, Interface/C & Non-Sim Tests
+    name: Lint, C/Arm & Fast Core Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -46,11 +46,11 @@ jobs:
           ruff check .
           git diff --check
 
-      - name: Run non-sim pytest suite (interface, C/Arm, export, teacher)
+      - name: Run fast pytest suite (interface, C/Arm, rules, rover core, export, teacher)
         run: python -m pytest -q --ignore=tests/test_sim.py
 
   sim-tests:
-    name: Simulator & Diagnostics Tests
+    name: Synthetic Diagnostics & Audit Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

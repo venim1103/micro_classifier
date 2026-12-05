@@ -917,6 +917,31 @@ scaffolding (`sim/diagnostics.py`, `tests/test_sim.py`).
   fast core test split) are complete. All qualification and admission flags
   remain false; awaiting user direction for the next product phase.
 
+## 477. Host CPU QDQ Session Stabilization for Mixed x86-64 CI Runners (2026-12-05)
+
+- **Failed check retained (`#47539770189` on `main` @ `a00f9dd`):** Docs-only
+  push failed `tests/test_export.py::test_qdq_export_runs_on_cpu_with_bounded_smoke_error`
+  for both `height` and `width` (`0.12235817313194275 < 0.05`), while identical
+  code passed `#47537016379`. Consistent with DESIGN.md §8's documented x86-64
+  ONNX Runtime U8S8 saturation risk on non-VNNI runners.
+- **Change (`export/m1a.py`, `tests/test_export.py`, `.github/workflows/ci.yml`):**
+  Set `options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC`
+  in `export/m1a.py:cpu_session` so host CPU reference evaluation keeps QDQ
+  operators unfused instead of fusing into MLAS `QLinearConv`. Reused
+  `cpu_session` in `tests/test_export.py:session`, added
+  `test_cpu_session_keeps_qdq_unfused_to_avoid_x86_saturation`, and logged runner
+  CPU ISA flags in `.github/workflows/ci.yml`. Exported ONNX QDQ graphs,
+  existing `< 0.05`/`< 0.01` assertions and the known transformer QDQ xfail are
+  unchanged.
+- **Verification (`#47546371146` on `mcp-ci-test` @ `6594731`):** Both jobs
+  passed — `Lint, C/Arm & Fast Core Tests` (`AMD EPYC 9V74`, `avx512_vnni`):
+  Ruff lint, `git diff --check`, Arm GCC and **1,168 passed + 1 known QDQ
+  xfail in 39.96 s**; `Synthetic Diagnostics & Audit Tests`: **5,517 passed in
+  204.95 s** (total 6,685 passed). Evidence limit: run `#47546371146` executed
+  on an `avx512_vnni` runner; non-VNNI runner behavior is inferred from
+  disabling extended QDQ fusion, not separately measured on a non-VNNI host.
+  All qualification and admission flags remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

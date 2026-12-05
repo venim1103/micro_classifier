@@ -215,6 +215,8 @@ def cpu_session(path):
     options.intra_op_num_threads = 1
     options.inter_op_num_threads = 1
     options.enable_mem_pattern = False
+    # Keep QDQ unfused on host CPU so non-VNNI x86-64 MLAS kernels do not saturate.
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
     return ort.InferenceSession(
         str(path), sess_options=options, providers=["CPUExecutionProvider"]
     )

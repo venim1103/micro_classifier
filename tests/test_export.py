@@ -9,6 +9,7 @@ from export.m1a import (
     CalibrationReader,
     compare_outputs,
     conv_probe,
+    cpu_session,
     export_float,
     feed_digest,
     make_probe,
@@ -19,11 +20,17 @@ from export.m1a import (
 
 
 def session(path):
-    options = ort.SessionOptions()
-    options.intra_op_num_threads = 1
-    options.inter_op_num_threads = 1
-    return ort.InferenceSession(
-        str(path), sess_options=options, providers=["CPUExecutionProvider"]
+    return cpu_session(path)
+
+
+def test_cpu_session_keeps_qdq_unfused_to_avoid_x86_saturation(tmp_path):
+    model = conv_probe("height")
+    sample = torch.zeros((1, 96, 128, 1))
+    path = tmp_path / "height.onnx"
+    export_float(model, sample, path)
+    options = cpu_session(path).get_session_options()
+    assert (
+        options.graph_optimization_level == ort.GraphOptimizationLevel.ORT_ENABLE_BASIC
     )
 
 

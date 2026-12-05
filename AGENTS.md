@@ -31,12 +31,13 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§476 (2026-12-05) for the whole-repository review
+Read [REVIEW.md][review] §474-§477 (2026-12-05) for the whole-repository review
 and completed hygiene checkpoints: doc refresh (`0f49b74`), GitHub Actions CI
-(`07ec29e`), low-blast-radius fixes (`9a9c413`), and fast core test split
-(`112232a`: `tests/test_rules.py`, `tests/test_rover_core.py`). Historical
-checkpoints §§1-473 are indexed through the [REVIEW.md][review] Reading Map; do
-not append historical checkpoint logs here.
+(`07ec29e`), low-blast-radius fixes (`9a9c413`), fast core test split
+(`112232a`: `tests/test_rules.py`, `tests/test_rover_core.py`), and host CPU
+QDQ session stabilization (`export/m1a.py:cpu_session`). Historical checkpoints
+§§1-473 are indexed through the [REVIEW.md][review] Reading Map; do not append
+historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
@@ -50,8 +51,8 @@ not append historical checkpoint logs here.
    licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
    and deferred learned/D4/SC18 work.
 3. Fast iteration loop: `python -m pytest -q --ignore=tests/test_sim.py` runs
-   1,167 core tests (interface/C/Arm, rules, rover core, labels, export,
-   teacher) in ~38 s in CI; full root gate remains `python -m pytest -q &&
+   1,168 core tests (interface/C/Arm, rules, rover core, labels, export,
+   teacher) in ~40 s in CI; full root gate remains `python -m pytest -q &&
    ruff check . && git diff --check`.
 
 Detailed milestones, failed checks, approvals and spent ledgers belong in

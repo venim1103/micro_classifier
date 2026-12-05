@@ -46,6 +46,9 @@ jobs:
           ruff check .
           git diff --check
 
+      - name: Log runner CPU ISA flags
+        run: lscpu | grep -iE 'model name|flags' || true
+
       - name: Run fast pytest suite (interface, C/Arm, rules, rover core, export, teacher)
         run: python -m pytest -q --ignore=tests/test_sim.py
 

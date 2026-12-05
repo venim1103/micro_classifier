@@ -942,6 +942,42 @@ scaffolding (`sim/diagnostics.py`, `tests/test_sim.py`).
   disabling extended QDQ fusion, not separately measured on a non-VNNI host.
   All qualification and admission flags remain false.
 
+## 478. Cloud Verification Workbench: C Static Analysis, Cortex-M55 QEMU & Lab (2026-12-05)
+
+User approved extending GitHub Actions into a cloud verification workbench for
+no-PC / no-hardware development:
+
+- **Step A (`0690b21`, `.github/workflows/ci.yml`):** Added `Detect Scope` so
+  pre-flight `mcp-ci-test` runs skip the ~3-minute `tests/test_sim.py` audit
+  unless `sim/diagnostics.py`, `sim/rover.py`, `sim/navigation.py`,
+  `tests/test_sim.py` or `.devcontainer/` change (`main` and PRs always run all
+  jobs). Added `C Static Analysis & Cortex-M55 Build Audit` running GCC
+  `-fanalyzer`, Clang strict C11 checks, and `python -m interface.build_audit
+  --assembly-reference` (`-O0/-O2/-Os`, 30 objects, zero dynamic stack; `-Os`
+  `.text`: codec 2,380 B, history 314 B, math 360 B, heads 484 B, assembly
+  226 B). Initial `-Wdouble-promotion` failure on `#47554591582` (intentional
+  binary64 confidence math in `firmware/micro_classifier_codec.c`) was
+  diagnosed and resolved; `#47555152645` passed.
+- **Step B (`fc3ae8f`, `firmware/qemu/`, `.github/workflows/ci.yml`):** Added a
+  bare-metal Cortex-M55 test harness (`mps3_an547.ld`, `startup_m55.c`,
+  `test_m55_runner.c`) strictly scoped to QEMU emulation testing (not STM32N657
+  board firmware, memory map or NPU timing proof). Links all five `firmware/*.c`
+  references with `-mcpu=cortex-m55 -mthumb -mfloat-abi=hard` at `-O2` and `-Os`
+  (linked test ELF `-O2`: 12,032 B text, 296 B data, 320 B bss) and executes
+  under `qemu-system-arm -M mps3-an547` semihosting. Initial `-pedantic` vector
+  table cast failure (`#47555678626`) and stderr capture miss (`#47555996419`)
+  were repaired; `#47556209144` passed both `-O2` and `-Os`.
+- **Step C (`.github/workflows/lab.yml`):** Added opt-in `workflow_dispatch`
+  Cloud Lab supporting `rules-scorecard`, `m1a-export-probes`, `c-build-audit`,
+  `qemu-m55` and `full-pytest`, outputting structured Markdown tables to
+  `$GITHUB_STEP_SUMMARY` and ephemeral `/tmp` artifacts without modifying git
+  or promoting qualification flags.
+- **Evidence limits:** QEMU `mps3-an547` verifies Cortex-M55 Thumb-2 hard-float
+  instruction execution and `newlib`/`libm` linked closure; it is not STM32N657
+  Neural-ART NPU compilation, cycle-accurate timing, RIF/RISAF SRAM banking, or
+  physical sensor/board validation. All qualification and admission flags remain
+  false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

@@ -31,13 +31,14 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§477 (2026-12-05) for the whole-repository review
-and completed hygiene checkpoints: doc refresh (`0f49b74`), GitHub Actions CI
-(`07ec29e`), low-blast-radius fixes (`9a9c413`), fast core test split
-(`112232a`: `tests/test_rules.py`, `tests/test_rover_core.py`), and host CPU
-QDQ session stabilization (`export/m1a.py:cpu_session`). Historical checkpoints
-§§1-473 are indexed through the [REVIEW.md][review] Reading Map; do not append
-historical checkpoint logs here.
+Read [REVIEW.md][review] §474-§478 (2026-12-05) for the whole-repository review
+and completed cloud verification workbench: doc refresh (`0f49b74`), GitHub
+Actions CI (`07ec29e`, `0690b21`), low-blast-radius fixes (`9a9c413`), fast core
+test split (`112232a`), host CPU QDQ stabilization (`6409dfe`), Cortex-M55
+linked QEMU execution (`fc3ae8f`: `firmware/qemu/`), and on-demand Cloud Lab
+(`.github/workflows/lab.yml`). Historical checkpoints §§1-473 are indexed
+through the [REVIEW.md][review] Reading Map; do not append historical
+checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
@@ -50,10 +51,13 @@ historical checkpoint logs here.
 2. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
    licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
    and deferred learned/D4/SC18 work.
-3. Fast iteration loop: `python -m pytest -q --ignore=tests/test_sim.py` runs
-   1,168 core tests (interface/C/Arm, rules, rover core, labels, export,
-   teacher) in ~40 s in CI; full root gate remains `python -m pytest -q &&
-   ruff check . && git diff --check`.
+3. Cloud verification workbench: `ci.yml` runs fast core tests (1,168 tests),
+   GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit, and linked
+   Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with path-filtered
+   `tests/test_sim.py` on temporary branches and full runs on `main`/PRs.
+   `lab.yml` provides opt-in `workflow_dispatch` tasks (`rules-scorecard`,
+   `m1a-export-probes`, `c-build-audit`, `qemu-m55`, `full-pytest`). Full root
+   gate remains `python -m pytest -q && ruff check . && git diff --check`.
 
 Detailed milestones, failed checks, approvals and spent ledgers belong in
 [DESIGN.md][design] §12 and dated [REVIEW.md][review] sections, not here.

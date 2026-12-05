@@ -1,0 +1,298 @@
+name: Cloud Lab (On-Demand)
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: "Diagnostic or verification workbench task to run"
+        required: true
+        type: choice
+        default: rules-scorecard
+        options:
+          - rules-scorecard
+          - m1a-export-probes
+          - c-build-audit
+          - qemu-m55
+          - full-pytest
+      seed:
+        description: "Nonnegative integer seed (used by rules-scorecard)"
+        required: false
+        type: string
+        default: "20261020"
+      register_motion:
+        description: "Enable RuleSettings(register_motion=True) for rules-scorecard"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  rules-scorecard:
+    name: Diagnostic Rules Scorecard
+    if: inputs.task == 'rules-scorecard'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ".devcontainer/requirements.lock"
+
+      - name: Install hash-locked CPU Python dependencies
+        run: |
+          python -m pip install --require-hashes \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r .devcontainer/requirements.lock
+
+      - name: Run ephemeral closed-loop rules diagnostic scorecard
+        env:
+          LAB_SEED: ${{ inputs.seed }}
+          LAB_REGISTER_MOTION: ${{ inputs.register_motion }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          from sim.rules import RuleSettings, run_diagnostics
+
+          seed = int(os.environ["LAB_SEED"])
+          register_motion = os.environ["LAB_REGISTER_MOTION"].lower() == "true"
+          out_dir = Path("/tmp/lab-rules/episodes")
+          report_path = Path("/tmp/lab-rules/report.json")
+          report = run_diagnostics(
+              out_dir,
+              report_path,
+              seed=seed,
+              settings=RuleSettings(register_motion=register_motion),
+          )
+          lines = [
+              f"### Diagnostic Rules Scorecard (seed=`{seed}`, `register_motion={register_motion}`)",
+              "",
+              "_Quarantined synthetic simulation diagnostics only — not qualified task labels or physical safety evidence._",
+              "",
+              "| Scene | Seed | Ticks | Outcome | OK | Stale | OOD | False Clear vs Ref | `path_blocked` disagree | `clear_sector` unknown |",
+              "| --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+          ]
+          for ep in report["episodes"]:
+              outcome = (
+                  "SUCCESS"
+                  if ep["success"]
+                  else "COLLISION"
+                  if ep["collision"]
+                  else "TIMEOUT"
+                  if ep["timeout"]
+                  else "OTHER"
+              )
+              st = ep["statuses"]
+              rc = ep["reference_comparisons"]
+              lines.append(
+                  f"| `{ep['scene']}` | {ep['seed']} | {ep['ticks']} | **{outcome}** "
+                  f"| {st['OK']} | {st['REJECT_STALE_INPUT']} | {st['REJECT_OUT_OF_DOMAIN']} "
+                  f"| {ep['heuristic_false_clear_vs_reference']} "
+                  f"| {rc['path_blocked']['disagreed']} | {rc['clear_sector']['unknown']} |"
+              )
+          t = report["totals"]
+          lines.extend(
+              [
+                  "",
+                  f"**Totals ({t['episodes']} episodes, {t['ticks']} ticks):** "
+                  f"success={t['success']}, collision={t['collision']}, "
+                  f"timeout={t['timeout']}, false_clear={t['heuristic_false_clear_vs_reference']}",
+              ]
+          )
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write(summary)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rules-scorecard-report
+          path: /tmp/lab-rules/report.json
+          retention-days: 7
+
+  m1a-export-probes:
+    name: M1a CPU ONNX/QDQ Probes & ST Dry-Run Plan
+    if: inputs.task == 'm1a-export-probes'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ".devcontainer/requirements.lock"
+
+      - name: Install hash-locked CPU Python dependencies
+        run: |
+          python -m pip install --require-hashes \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r .devcontainer/requirements.lock
+
+      - name: Export M1a CPU probes and validate ST dry-run plan
+        run: |
+          python -m export.m1a \
+            --output /tmp/lab-m1a/artifacts \
+            --report /tmp/lab-m1a/report.json
+          python -m export.st_compile \
+            --manifest /tmp/lab-m1a/artifacts/manifest.json \
+            --output /tmp/lab-m1a/st-dry-plan \
+            --expected-version 4.0.1 > /tmp/lab-m1a/st-plan.json
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          report = json.loads(Path("/tmp/lab-m1a/report.json").read_text())
+          lines = [
+              "### M1a Untrained CPU ONNX/INT8 QDQ Probes (ST Compiler Not Executed)",
+              "",
+              "| Probe | Params | Float vs PyTorch Max | QDQ vs Float Max | RMSE | Within 0.15 Smoke |",
+              "| --- | ---: | ---: | ---: | ---: | --- |",
+          ]
+          for row in report["cases"]:
+              lines.append(
+                  f"| `{row['case']}` | {row['parameter_count']} "
+                  f"| {row['float_vs_pytorch']['max_abs_error']:.2e} "
+                  f"| {row['qdq_vs_float']['max_abs_error']:.6f} "
+                  f"| {row['qdq_vs_float']['rmse']:.6f} "
+                  f"| {row['numerical_smoke']['within_test_bound']} |"
+              )
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write(summary)
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: m1a-export-probes-report
+          path: |
+            /tmp/lab-m1a/report.json
+            /tmp/lab-m1a/st-plan.json
+          retention-days: 7
+
+  c-build-audit:
+    name: Full Host & Cortex-M55 Build Audit
+    if: inputs.task == 'c-build-audit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Arm Cortex-M toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-arm-none-eabi \
+            gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi
+
+      - name: Run build audit (-O0, -O2, -Os)
+        run: |
+          python -m interface.build_audit \
+            --output /tmp/lab-audit/report.json \
+            --work-dir /tmp/lab-audit/work \
+            --assembly-reference
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: c-build-audit-report
+          path: /tmp/lab-audit/report.json
+          retention-days: 7
+
+  qemu-m55:
+    name: Cortex-M55 Linked Execution (QEMU mps3-an547)
+    if: inputs.task == 'qemu-m55'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arm Cortex-M toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-arm-none-eabi \
+            gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi \
+            qemu-system-arm
+
+      - name: Build, link and run Cortex-M55 QEMU suite
+        run: |
+          mkdir -p /tmp/lab-qemu
+          for opt in -O0 -O2 -Os; do
+            tag="${opt#-}"
+            elf="/tmp/lab-qemu/test_m55_${tag}.elf"
+            arm-none-eabi-gcc \
+              -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -mfpu=auto \
+              -std=c11 "${opt}" -Wall -Wextra -Werror -pedantic \
+              -ffunction-sections -fdata-sections \
+              -nostartfiles -T firmware/qemu/mps3_an547.ld \
+              -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
+              -Ifirmware/include \
+              firmware/micro_classifier_codec.c \
+              firmware/micro_classifier_history.c \
+              firmware/micro_classifier_math.c \
+              firmware/micro_classifier_heads.c \
+              firmware/micro_classifier_assembly.c \
+              firmware/qemu/startup_m55.c \
+              firmware/qemu/test_m55_runner.c \
+              -lm -lc -lnosys \
+              -o "${elf}"
+            arm-none-eabi-size "${elf}"
+            out="$(timeout 30 qemu-system-arm \
+              -M mps3-an547 -cpu cortex-m55 \
+              -nographic -monitor none -serial none \
+              -semihosting-config enable=on,target=native \
+              -kernel "${elf}" 2>&1)"
+            echo "${out}"
+            echo "${out}" | grep -q "ALL CHECKS PASSED"
+          done
+
+  full-pytest:
+    name: Full Repository Verification Gate
+    if: inputs.task == 'full-pytest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ".devcontainer/requirements.lock"
+
+      - name: Install Arm Cortex-M toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-arm-none-eabi \
+            gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi
+
+      - name: Install hash-locked CPU Python dependencies
+        run: |
+          python -m pip install --require-hashes \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r .devcontainer/requirements.lock
+
+      - name: Run full root verification gate with timing breakdown
+        run: |
+          python -m pytest -q --durations=20
+          ruff check .
+          git diff --check

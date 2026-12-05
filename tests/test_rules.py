@@ -5,7 +5,7 @@ from copy import deepcopy
 import numpy as np
 import pytest
 
-from sim.rover import Config, RoverEnv, json_value, tof_directions
+from sim.rover import Config, RoverEnv, json_value, make_scenario, tof_directions
 
 
 def test_floor_rules_ignore_floor_without_claiming_calibrated_probabilities():
@@ -570,3 +570,110 @@ def test_floor_rules_diagnostic_paths_reject_before_collection(
     with pytest.raises(ValueError, match="nonoverlapping"):
         rules.run_diagnostics(output, report)
     assert not (tmp_path / "output").exists()
+
+
+@pytest.mark.parametrize("column", [0, 1, 6, 7])
+def test_swept_rules_detect_outer_column_shoulder_obstacles(column):
+    from sim.rules import decide
+
+    config = Config(noise_std=0, dropout=0, latency_ticks=0)
+    observation, _ = RoverEnv(config).reset()
+    observation["ego"][0] = 0.6
+    # Outer column hit at 0.35 m has |y| <= 0.14 m < radius 0.18 m -> inside swept body.
+    observation["tof_valid"][3, column] = True
+    observation["tof_m"][3, column] = 0.35
+    decision = decide(observation, config=config)
+    assert decision.status == 0
+    assert decision.answers[0].selected == 1
+    assert decision.answers[2].selected == 0
+
+
+def test_swept_rules_account_for_current_turn_during_reaction_phase():
+    from sim.rules import RuleSettings, decide
+
+    config = Config(noise_std=0, dropout=0, latency_ticks=4)
+    observation, _ = RoverEnv(Config(noise_std=0, dropout=0, latency_ticks=0)).reset()
+    observation.update(tick=4, time_s=0.20, tof_sample_tick=0, tof_age_s=0.20)
+    observation["ego"] = np.array([0.6, 1.5, 4.0, 0.0], dtype=np.float32)
+    observation["goal_body_m"] = observation["ego"][2:].copy()
+    # Obstacle in left column (col 0, +22.5 deg) at 0.50 m -> (0.462, +0.191):
+    # clear when driving straight (min dist 0.232 m > 0.18 m), but swept into
+    # (min dist 0.177 m < 0.18 m) when turning left at +1.5 rad/s during reaction.
+    observation["tof_valid"][3, 0] = True
+    observation["tof_m"][3, 0] = 0.50
+    turning = decide(observation, config=config, settings=RuleSettings(max_age_s=0.25))
+    observation["ego"][1] = 0.0
+    straight = decide(observation, config=config, settings=RuleSettings(max_age_s=0.25))
+    assert straight.status == turning.status == 0
+    assert straight.answers[0].selected == 0
+    assert turning.answers[0].selected == 1
+
+
+def test_host_action_holds_straight_when_centre_clear_and_side_blocked():
+    from interface.protocol import (
+        RULES_QUESTIONS,
+        Answer,
+        Decision,
+        State,
+        Status,
+        encode_decision,
+        encode_state,
+    )
+    from sim.rules import host_action
+
+    config = Config()
+    # Goal is 35 degrees to the right (outside fov/6), but module chose centre (1) -> right blocked.
+    state = State(
+        sequence=10,
+        timestamp_us=500000,
+        goal_m=(3.0 * math.cos(-0.6), 3.0 * math.sin(-0.6), 0.0),
+    )
+    answers = tuple(
+        Answer(
+            question,
+            tuple(float(index == choice) for index in range(len(options))),
+            choice,
+        )
+        for (question, (_, options)), choice in zip(
+            RULES_QUESTIONS.items(), (0, 1, 3), strict=True
+        )
+    )
+    decision = Decision(
+        sequence=10, timestamp_us=500000, status=Status.OK, answers=answers
+    )
+    action = host_action(encode_state(state), encode_decision(decision), config=config)
+    assert action[0] == pytest.approx(config.max_speed)
+    assert action[1] == 0.0
+
+
+def test_historical_blindspot_points_retain_rotated_obstacle_outside_fov():
+    from sim.rules import RuleSettings, _historical_blindspot_points
+
+    config = Config(noise_std=0, dropout=0, latency_ticks=0)
+    env = RoverEnv(config, make_scenario("obstacle", seed=20261020))
+    obs, _ = env.reset(seed=20261020)
+    for _ in range(30):
+        obs, *_ = env.step((0.4, 0.0))
+    for _ in range(6):
+        obs, *_ = env.step((0.0, -config.max_turn_rate))
+    rays = tof_directions(0, config)
+    blind = _historical_blindspot_points(obs, config, rays, RuleSettings())
+    assert blind.ndim == 2 and blind.shape[1] == 2
+    assert len(blind) > 0
+    bearings = np.arctan2(blind[:, 1], blind[:, 0])
+    assert (np.abs(bearings) > config.field_of_view / 2 - 1e-6).all()
+
+
+@pytest.mark.parametrize("scene", ["clear", "obstacle", "corridor", "slalom"])
+@pytest.mark.parametrize("seed", [20261020, 20261021, 20261022])
+def test_closed_loop_rules_complete_all_scenarios_without_collision(scene, seed):
+    from sim.rules import RuleSettings, _diagnostic_episode
+
+    _, summary = _diagnostic_episode(scene, seed, Config(), RuleSettings())
+    assert summary["collision"] is False, f"{scene} seed={seed}: {summary}"
+    assert summary["timeout"] is False, f"{scene} seed={seed}: {summary}"
+    assert summary["success"] is True, f"{scene} seed={seed}: {summary}"
+    max_false_clear = 3 if scene == "slalom" else 0
+    assert summary["heuristic_false_clear_vs_reference"] <= max_false_clear, (
+        f"{scene} seed={seed}: false_clear={summary['heuristic_false_clear_vs_reference']}"
+    )

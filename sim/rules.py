@@ -55,7 +55,7 @@ class RuleSettings:
             raise ValueError("floor band is required")
 
 
-def _registered_columns(observation, config, rays, supported, obstacles):
+def _registered_motion(observation, config):
     tick, captured = observation["tick"], observation["tof_sample_tick"]
     age_ticks = tick - captured
     if (
@@ -93,6 +93,11 @@ def _registered_columns(observation, config, rays, supported, obstacles):
         position, yaw = integrate(
             position, yaw, float(sample[0]), float(sample[1]), config.dt
         )
+    return position, yaw
+
+
+def _registered_columns(observation, config, rays, supported, obstacles):
+    position, yaw = _registered_motion(observation, config)
     cosine, sine = math.cos(yaw), math.sin(yaw)
     points = np.asarray(observation["tof_m"])[..., None] * rays[..., :2]
     current = (points - position) @ np.array([[cosine, -sine], [sine, cosine]])
@@ -108,6 +113,204 @@ def _registered_columns(observation, config, rays, supported, obstacles):
     selected = usable & obstacles
     np.minimum.at(clearances, columns[selected], distances[selected])
     return clearances
+
+
+def _registered_points(observation, config, rays, supported, obstacles):
+    position, yaw = _registered_motion(observation, config)
+    cosine, sine = math.cos(yaw), math.sin(yaw)
+    points = np.asarray(observation["tof_m"])[..., None] * rays[..., :2]
+    current = (points - position) @ np.array([[cosine, -sine], [sine, cosine]])
+    distances = np.linalg.norm(current, axis=-1)
+    bearings = np.arctan2(current[..., 1], current[..., 0])
+    half_view = config.field_of_view / 2
+    usable = supported & (distances > 0) & (np.abs(bearings) <= half_view + 1e-12)
+    columns = np.rint((half_view - bearings) * 7 / config.field_of_view).astype(int)
+    columns = np.clip(columns, 0, 7)
+    if not np.bincount(columns[usable], minlength=8).all():
+        raise ValueError("registered returns do not support every current column")
+    clearances = np.full(8, config.max_range)
+    selected = usable & obstacles
+    np.minimum.at(clearances, columns[selected], distances[selected])
+    return current[obstacles], clearances
+
+
+def _historical_blindspot_points(observation, config, rays, settings):
+    """Project valid historical obstacle points that rotated outside the current FOV."""
+    if config.odometry_latency_ticks or observation.get(
+        "ego_sample_tick", observation["tick"]
+    ) != observation["tick"]:
+        return np.empty((0, 2), dtype=np.float64)
+    if not all(
+        key in observation
+        for key in ("history_ego", "history_tof_m", "history_tof_valid", "history_valid")
+    ):
+        return np.empty((0, 2), dtype=np.float64)
+    history_ego = np.asarray(observation["history_ego"])
+    history_tof = np.asarray(observation["history_tof_m"])
+    history_tof_valid = np.asarray(observation["history_tof_valid"])
+    history_valid = np.asarray(observation["history_valid"])
+    n = config.history_ticks
+    if (
+        history_ego.shape != (n, 4)
+        or history_ego.dtype.kind not in "iuf"
+        or not np.isfinite(history_ego).all()
+        or history_tof.shape != (n, 8, 8)
+        or history_tof.dtype.kind not in "iuf"
+        or not np.isfinite(history_tof).all()
+        or history_tof_valid.shape != (n, 8, 8)
+        or history_tof_valid.dtype.kind != "b"
+        or history_valid.shape != (n,)
+        or history_valid.dtype.kind != "b"
+        or not history_valid[-1]
+        or not np.array_equal(history_ego[-1], observation["ego"])
+        or not np.array_equal(history_tof[-1], observation["tof_m"])
+        or not np.array_equal(history_tof_valid[-1], observation["tof_valid"])
+    ):
+        return np.empty((0, 2), dtype=np.float64)
+    speed_limit = max(config.max_speed, float(np.float32(config.max_speed)))
+    turn_limit = max(config.max_turn_rate, float(np.float32(config.max_turn_rate)))
+    valid_ego = history_ego[history_valid]
+    if (
+        (valid_ego[:, 0] < 0).any()
+        or (valid_ego[:, 0] > speed_limit).any()
+        or (np.abs(valid_ego[:, 1]) > turn_limit).any()
+    ):
+        return np.empty((0, 2), dtype=np.float64)
+    first_valid = int(np.argmax(history_valid))
+    if not history_valid[first_valid:].all():
+        return np.empty((0, 2), dtype=np.float64)
+
+    age_ticks = observation["tick"] - observation["tof_sample_tick"]
+    ref_slot = (n - 1) if settings.register_motion else (n - 1 - age_ticks)
+    if ref_slot <= first_valid:
+        return np.empty((0, 2), dtype=np.float64)
+
+    rel_pos = {}
+    rel_yaw = {}
+    for start in range(first_valid, ref_slot + 1):
+        pos, yaw = np.zeros(2), 0.0
+        for step_index in range(start + 1, ref_slot + 1):
+            sample = history_ego[step_index]
+            pos, yaw = integrate(pos, yaw, float(sample[0]), float(sample[1]), config.dt)
+        rel_pos[start] = pos
+        rel_yaw[start] = yaw
+
+    half_view = config.field_of_view / 2
+    collected = []
+    for slot in range(first_valid, n - 1):
+        if (
+            slot > first_valid
+            and np.array_equal(history_tof[slot], history_tof[slot - 1])
+            and np.array_equal(history_tof_valid[slot], history_tof_valid[slot - 1])
+        ):
+            continue
+        capture_slot = max(first_valid, slot - config.latency_ticks)
+        if capture_slot >= ref_slot:
+            continue
+        ranges_k = history_tof[slot]
+        valid_k = history_tof_valid[slot]
+        supported_k = valid_k & (ranges_k > 0) & (ranges_k < config.max_range)
+        if not supported_k.any():
+            continue
+        heights_k = config.tof_mount_height + ranges_k * rays[..., 2]
+        obstacles_k = supported_k & (heights_k > settings.floor_band_m)
+        if not obstacles_k.any():
+            continue
+        pos = rel_pos[capture_slot]
+        yaw = rel_yaw[capture_slot]
+        c_tot, s_tot = math.cos(yaw), math.sin(yaw)
+        pts_k = ranges_k[obstacles_k, None] * rays[obstacles_k, :2]
+        in_ref = (pts_k - pos) @ np.array([[c_tot, -s_tot], [s_tot, c_tot]])
+        bearings = np.arctan2(in_ref[:, 1], in_ref[:, 0])
+        dists = np.linalg.norm(in_ref, axis=-1)
+        blind = (np.abs(bearings) > half_view - 1e-6) & (dists < config.max_range)
+        if blind.any():
+            collected.append(in_ref[blind])
+    if not collected:
+        return np.empty((0, 2), dtype=np.float64)
+    return np.concatenate(collected, axis=0)
+
+
+def _sweep_polyline(
+    speed,
+    current_turn,
+    braking_turn,
+    reaction_s,
+    config,
+    *,
+    lookahead_m=0.0,
+    lookahead_turn_s=0.35,
+):
+    """Build 2D body-frame polyline for reaction + braking (+ optional lookahead)."""
+    points = [(0.0, 0.0)]
+    x, y, yaw = 0.0, 0.0, 0.0
+    v = float(speed)
+    step_cap = 0.05
+    if reaction_s > 0.0 and v > 0.0:
+        count = max(1, math.ceil(reaction_s / step_cap))
+        dt = reaction_s / count
+        for _ in range(count):
+            pos, yaw = integrate((x, y), yaw, v, current_turn, dt)
+            x, y = float(pos[0]), float(pos[1])
+            points.append((x, y))
+    elif reaction_s > 0.0 and current_turn != 0.0:
+        yaw = (yaw + current_turn * reaction_s + math.pi) % (2 * math.pi) - math.pi
+
+    if lookahead_m <= 0.0:
+        braking_s = v / config.acceleration
+        if braking_s > 0.0:
+            count = max(1, math.ceil(braking_s / step_cap))
+            dt = braking_s / count
+            for _ in range(count):
+                v_mid = max(0.0, v - 0.5 * config.acceleration * dt)
+                pos, yaw = integrate((x, y), yaw, v_mid, braking_turn, dt)
+                x, y = float(pos[0]), float(pos[1])
+                points.append((x, y))
+                v = max(0.0, v - config.acceleration * dt)
+        return np.asarray(points, dtype=np.float64)
+
+    probe_speed = max(v, config.max_speed * 2 / 3)
+    remaining = max(0.0, lookahead_m - v * reaction_s)
+    if braking_turn != 0.0 and remaining > 0.0:
+        turn_time = min(lookahead_turn_s, remaining / probe_speed)
+        count = max(1, math.ceil(turn_time / step_cap))
+        dt = turn_time / count
+        for _ in range(count):
+            pos, yaw = integrate((x, y), yaw, probe_speed, braking_turn, dt)
+            x, y = float(pos[0]), float(pos[1])
+            points.append((x, y))
+        remaining = max(0.0, remaining - probe_speed * turn_time)
+    if remaining > 0.0:
+        straight_time = remaining / probe_speed
+        count = max(1, math.ceil(straight_time / step_cap))
+        dt = straight_time / count
+        for _ in range(count):
+            pos, yaw = integrate((x, y), yaw, probe_speed, 0.0, dt)
+            x, y = float(pos[0]), float(pos[1])
+            points.append((x, y))
+    return np.asarray(points, dtype=np.float64)
+
+
+def _polyline_clear(obstacle_points, polyline, clearance_radius):
+    """Return True iff every observed 2D obstacle point stays outside the swept disk."""
+    if obstacle_points.size == 0:
+        return True
+    radius_sq = clearance_radius * clearance_radius
+    if len(polyline) == 1:
+        delta = obstacle_points - polyline[0]
+        return bool((np.sum(delta * delta, axis=-1) > radius_sq).all())
+    starts = polyline[:-1]
+    ends = polyline[1:]
+    seg = ends - starts
+    len_sq = np.sum(seg * seg, axis=-1)
+    ap = obstacle_points[None, :, :] - starts[:, None, :]
+    denom = np.where(len_sq > 0.0, len_sq, 1.0)[:, None]
+    proj = np.clip(np.sum(ap * seg[:, None, :], axis=-1) / denom, 0.0, 1.0)
+    proj = np.where(len_sq[:, None] > 0.0, proj, 0.0)
+    closest = starts[:, None, :] + proj[..., None] * seg[:, None, :]
+    diff = obstacle_points[None, :, :] - closest
+    dist_sq = np.sum(diff * diff, axis=-1)
+    return bool((dist_sq > radius_sq).all())
 
 
 def decide(observation, *, config=None, settings=None):
@@ -150,37 +353,157 @@ def decide(observation, *, config=None, settings=None):
     ):
         return rejected
     obstacles = supported & (heights > settings.floor_band_m)
+    points_xy = ranges[..., None] * rays[..., :2]
     horizontal = ranges * np.linalg.norm(rays[..., :2], axis=-1)
     columns = np.min(np.where(obstacles, horizontal, config.max_range), axis=0)
+    obstacle_points = points_xy[obstacles]
     if settings.register_motion:
         try:
-            columns = _registered_columns(
+            obstacle_points, columns = _registered_points(
                 observation, config, rays, supported, obstacles
             )
         except (TypeError, ValueError, KeyError, OverflowError):
             return rejected
+    blindspot_points = _historical_blindspot_points(observation, config, rays, settings)
+    all_obstacle_points = (
+        np.concatenate((obstacle_points, blindspot_points), axis=0)
+        if blindspot_points.size
+        else obstacle_points
+    )
     sectors = [
         float(np.min(columns[indices]))
         for indices in ([0, 1, 2], [2, 3, 4, 5], [5, 6, 7])
     ]
     speed = min(float(ego[0]), config.max_speed)
+    current_turn = float(
+        np.clip(float(ego[1]), -config.max_turn_rate, config.max_turn_rate)
+    )
     envelope = stopping_envelope(speed, age, config)
     if envelope >= config.max_range:
         return rejected
-    bearing = math.atan2(float(ego[3]), float(ego[2]))
-    headings = (config.field_of_view / 3, 0, -config.field_of_view / 3)
-    candidates = [index for index in (1, 0, 2) if sectors[index] > envelope]
-    sector = (
-        min(candidates, key=lambda index: abs(bearing - headings[index]))
-        if candidates
-        else 3
+    reaction_s = age + config.dt
+    noise_margin = 4.0 * config.noise_std
+    clearance_radius = config.radius + noise_margin
+
+    straight_poly = _sweep_polyline(speed, current_turn, 0.0, reaction_s, config)
+    blocked = int(
+        not _polyline_clear(all_obstacle_points, straight_poly, clearance_radius)
     )
+
     tier = 0
-    for candidate in range(1, 4):
-        momentum_speed = max(speed, config.max_speed * candidate / 3)
-        if sectors[1] > stopping_envelope(momentum_speed, age, config):
-            tier = candidate
-    selections = (int(sectors[1] <= envelope), sector, tier)
+    if not blocked:
+        for candidate in range(1, 4):
+            momentum_speed = max(speed, config.max_speed * candidate / 3)
+            if stopping_envelope(momentum_speed, age, config) >= config.max_range:
+                break
+            tier_poly = _sweep_polyline(
+                momentum_speed, current_turn, 0.0, reaction_s, config
+            )
+            if _polyline_clear(all_obstacle_points, tier_poly, clearance_radius):
+                tier = candidate
+
+    goal_xy = np.array([float(ego[2]), float(ego[3])], dtype=np.float64)
+    goal_dist = float(np.linalg.norm(goal_xy))
+    bearing = math.atan2(goal_xy[1], goal_xy[0])
+
+    lookahead_speed = max(speed, config.max_speed * 2 / 3)
+    stop_dist = max(
+        0.0, stopping_envelope(lookahead_speed, age, config) - config.radius
+    )
+    avoidance_radius = clearance_radius + 0.12
+    goal_horizon = max(stop_dist, goal_dist)
+    centre_lookahead = max(
+        stop_dist, min(0.95, goal_horizon, config.max_range - avoidance_radius)
+    )
+    side_lookahead = max(
+        stop_dist, min(0.85, goal_horizon, config.max_range - avoidance_radius)
+    )
+    centre_turn = (
+        float(np.clip(2 * bearing, -config.max_turn_rate, config.max_turn_rate))
+        if abs(bearing) <= config.field_of_view / 6
+        else 0.0
+    )
+    maneuver_specs = (
+        (config.max_turn_rate, side_lookahead),
+        (centre_turn, centre_lookahead),
+        (-config.max_turn_rate, side_lookahead),
+    )
+    maneuver_polys = [
+        _sweep_polyline(
+            lookahead_speed,
+            current_turn,
+            turn,
+            reaction_s,
+            config,
+            lookahead_m=horizon,
+            lookahead_turn_s=0.40,
+        )
+        for turn, horizon in maneuver_specs
+    ]
+    braking_polys = [
+        _sweep_polyline(lookahead_speed, current_turn, turn, reaction_s, config)
+        for turn, _ in maneuver_specs
+    ]
+    clear_candidates = [
+        index
+        for index in (1, 0, 2)
+        if _polyline_clear(all_obstacle_points, braking_polys[index], clearance_radius)
+        and _polyline_clear(
+            all_obstacle_points, maneuver_polys[index], avoidance_radius
+        )
+        and (index != 1 or (not blocked and tier > 0))
+    ]
+    if not clear_candidates:
+        clear_candidates = [
+            index
+            for index in (1, 0, 2)
+            if _polyline_clear(
+                all_obstacle_points, braking_polys[index], clearance_radius
+            )
+            and _polyline_clear(
+                all_obstacle_points, maneuver_polys[index], clearance_radius
+            )
+            and (index != 1 or (not blocked and tier > 0))
+        ]
+    headings = (config.field_of_view / 3, 0.0, -config.field_of_view / 3)
+    if clear_candidates:
+        if (
+            (blocked or tier == 0)
+            and set(clear_candidates) == {0, 2}
+            and abs(bearing) < 0.1
+        ):
+            sector = 0 if sectors[0] >= sectors[2] else 2
+        else:
+            sector = min(
+                clear_candidates,
+                key=lambda index: (
+                    abs(bearing - headings[index]),
+                    -sectors[index],
+                ),
+            )
+    else:
+        escape_sides = [
+            index for index in (0, 2) if sectors[index] > clearance_radius
+        ]
+        sector = (
+            max(escape_sides, key=lambda index: sectors[index])
+            if escape_sides
+            else 3
+        )
+
+    if not blocked and tier > 0 and sector in (0, 2):
+        turn_choice = config.max_turn_rate if sector == 0 else -config.max_turn_rate
+        safe_tier = 0
+        for candidate in range(1, tier + 1):
+            cand_speed = max(speed, config.max_speed * candidate / 3)
+            turn_poly = _sweep_polyline(
+                cand_speed, current_turn, turn_choice, reaction_s, config
+            )
+            if _polyline_clear(all_obstacle_points, turn_poly, clearance_radius):
+                safe_tier = candidate
+        tier = safe_tier
+
+    selections = (blocked, sector, tier)
     answers = tuple(
         Answer(
             question,
@@ -335,18 +658,22 @@ def host_action(state_frame, decision_frame, *, config=None, settings=None):
     if sector == 3:
         return stopped
     bearing = math.atan2(state.goal_m[1], state.goal_m[0])
-    turn = (
-        config.max_turn_rate
-        if sector == 0
-        else -config.max_turn_rate
-        if sector == 2
-        else float(np.clip(2 * bearing, -config.max_turn_rate, config.max_turn_rate))
-    )
-    speed = (
-        0.0
-        if blocked or abs(bearing) > config.field_of_view / 2
-        else min(config.max_speed * tier / 3, math.hypot(*state.goal_m[:2]))
-    )
+    goal_dist = math.hypot(*state.goal_m[:2])
+    if sector == 0:
+        turn = config.max_turn_rate
+    elif sector == 2:
+        turn = -config.max_turn_rate
+    elif abs(bearing) <= config.field_of_view / 6:
+        turn = float(np.clip(2 * bearing, -config.max_turn_rate, config.max_turn_rate))
+    else:
+        turn = 0.0
+    if blocked or tier == 0:
+        speed = 0.0
+    else:
+        tier_speed = config.max_speed * tier / 3
+        if sector in (0, 2):
+            tier_speed = min(tier_speed, config.max_speed * 2 / 3)
+        speed = min(tier_speed, goal_dist)
     return np.array([speed, turn])
 
 

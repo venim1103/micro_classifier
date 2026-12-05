@@ -162,6 +162,69 @@ jobs:
               fh.write(summary)
           PY
 
+  qemu-cortex-m55:
+    name: Cortex-M55 Linked Execution (QEMU mps3-an547)
+    needs: changes
+    if: needs.changes.outputs.run_c_audit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Arm Cortex-M toolchain and QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            binutils-arm-none-eabi \
+            gcc-arm-none-eabi \
+            libnewlib-arm-none-eabi \
+            qemu-system-arm
+
+      - name: Link and execute firmware references on Cortex-M55 (-O2 and -Os)
+        run: |
+          mkdir -p /tmp/qemu-m55
+          {
+            echo "### Cortex-M55 Linked Test ELF (QEMU \`mps3-an547\`, Not STM32N657 Board Firmware)"
+            echo ""
+            echo "| Opt | text (B) | data (B) | bss (B) | QEMU Result |"
+            echo "| --- | ---: | ---: | ---: | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          for opt in -O2 -Os; do
+            tag="${opt#-}"
+            elf="/tmp/qemu-m55/test_m55_${tag}.elf"
+            echo "=== Linking Cortex-M55 ELF (${opt}) ==="
+            arm-none-eabi-gcc \
+              -mcpu=cortex-m55 -mthumb -mfloat-abi=hard -mfpu=auto \
+              -std=c11 "${opt}" -Wall -Wextra -Werror -pedantic \
+              -ffunction-sections -fdata-sections \
+              -nostartfiles -T firmware/qemu/mps3_an547.ld \
+              -Wl,--gc-sections -Wl,--no-warn-rwx-segments \
+              -Ifirmware/include \
+              firmware/micro_classifier_codec.c \
+              firmware/micro_classifier_history.c \
+              firmware/micro_classifier_math.c \
+              firmware/micro_classifier_heads.c \
+              firmware/micro_classifier_assembly.c \
+              firmware/qemu/startup_m55.c \
+              firmware/qemu/test_m55_runner.c \
+              -lm -lc -lnosys \
+              -o "${elf}"
+
+            arm-none-eabi-size "${elf}"
+            read -r text data bss _ < <(arm-none-eabi-size "${elf}" | tail -n 1)
+
+            echo "=== Executing ${elf} in QEMU mps3-an547 ==="
+            out="$(timeout 30 qemu-system-arm \
+              -M mps3-an547 -cpu cortex-m55 \
+              -nographic -monitor none -serial none \
+              -semihosting-config enable=on,target=native \
+              -kernel "${elf}" 2>&1)"
+            echo "${out}"
+            echo "${out}" | grep -q "ALL CHECKS PASSED"
+            echo "| \`${opt}\` | ${text} | ${data} | ${bss} | PASS |" >> "$GITHUB_STEP_SUMMARY"
+          done
+
   sim-tests:
     name: Synthetic Diagnostics & Audit Tests
     needs: changes

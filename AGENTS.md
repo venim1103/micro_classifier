@@ -31,13 +31,14 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§480 (2026-12-06) for the whole-repository review,
+Read [REVIEW.md][review] §474-§481 (2026-12-06) for the whole-repository review,
 cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 swept-trajectory diagnostic rules upgrade (`aec1822`: 12/12 closed-loop scenes
-passing with 0 collisions and 0 timeouts), and expanded QEMU/fuzz/wire-safety
-verification suites (`00e7267`). Historical checkpoints §§1-473 are indexed
-through the [REVIEW.md][review] Reading Map; do not append historical
-checkpoint logs here.
+passing with 0 collisions and 0 timeouts), expanded QEMU/fuzz/wire-safety
+suites (`00e7267`), and ISO C11 no-HAL rules port (`firmware/micro_classifier_rules.c`)
+with bit-exact Python-vs-C wire parity and Cortex-M55 QEMU execution. Historical
+checkpoints §§1-473 are indexed through the [REVIEW.md][review] Reading Map; do
+not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
@@ -50,13 +51,13 @@ checkpoint logs here.
 2. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
    licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
    and deferred learned/D4/SC18 work.
-3. Cloud verification workbench: `ci.yml` runs fast core tests (1,206 tests),
-   GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit, and linked
-   Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with path-filtered
-   `tests/test_sim.py` on temporary branches and full runs on `main`/PRs.
-   `lab.yml` provides opt-in `workflow_dispatch` tasks (`rules-scorecard`,
-   `m1a-export-probes`, `c-build-audit`, `qemu-m55`, `full-pytest`). Full root
-   gate remains `python -m pytest -q && ruff check . && git diff --check`.
+3. Cloud verification workbench: `ci.yml` runs fast core tests (1,238 tests),
+   GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (36 objects),
+   and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
+   path-filtered `tests/test_sim.py` on temporary branches and full runs on
+   `main`/PRs. `lab.yml` provides opt-in `workflow_dispatch` tasks
+   (`rules-scorecard`, `m1a-export-probes`, `c-build-audit`, `qemu-m55`,
+   `full-pytest`). Full root gate remains `python -m pytest -q && ruff check . && git diff --check`.
 
 Detailed milestones, failed checks, approvals and spent ledgers belong in
 [DESIGN.md][design] §12 and dated [REVIEW.md][review] sections, not here.

@@ -1083,6 +1083,67 @@ Python/C wire parity, and rules safety invariants:
   evidence, ST Edge AI Core NPU compilation, or Q0-Q4 qualification. All
   qualification and admission flags remain false.
 
+## 481. ISO C11 No-HAL Swept-Trajectory Rules Engine & Bit-Exact Parity (2026-12-06)
+
+Increment 2 (`00e7267`, `27766d0`) passed full `main` CI (`#47653712671`).
+Ported the swept-trajectory observation-only heuristic (`sim/rules.py`) to
+strict ISO C11 no-HAL firmware reference code and verified bit-exact wire
+parity on host and linked execution in QEMU Cortex-M55:
+
+- **C11 rules implementation (`firmware/include/micro_classifier_rules.h`,
+  `firmware/micro_classifier_rules.c`):**
+  - Zero dynamic allocation, zero VLAs, no HAL, compile-time fast-math guard,
+    and binary64 internal geometry matching `sim/rules.py`.
+  - Precomputes an 8-angle `ray_lut` + pitch trig, tracks current and
+    historical blind-spot obstacle cells in compact `uint64_t` bitmasks with
+    precomputed relative poses, and evaluates arbitrarily long reaction +
+    braking / avoidance-lookahead trajectories in bounded 32-segment batches
+    to keep per-function stack low and strictly static.
+  - Exposes `mc_v0_rules_config_default()`, `mc_v0_rules_settings_default()`,
+    and `mc_v0_rules_decide()`, emitting catalogue-1 (`model_version=0`,
+    100-byte OK / 36-byte REJECT) `mc_v0_decision` structs ready for
+    `mc_v0_encode_decision()`.
+- **Cortex-M55 build audit & QEMU integration (`interface/native_verify.py`,
+  `firmware/qemu/test_m55_runner.c`, `.github/workflows/ci.yml`,
+  `.github/workflows/lab.yml`):**
+  - Added `rules` to `native_verify.SOURCES`/`HEADERS` (automatically audited
+    by `interface/build_audit.py` across `-O0/-O2/-Os` for host + Cortex-M55:
+    36 audited objects, 3 host runs) and exposed `CRulesConfig` /
+    `CRulesSettings` / `CRulesInput` ctypes bindings.
+  - Linked `firmware/micro_classifier_rules.c` into the QEMU `mps3-an547`
+    Cortex-M55 hard-float test ELF and added `test_rules_engine()` covering
+    clear floor (100 B wire), outer-column shoulder block, turning reaction
+    sweep, `register_motion=1`, stale (36 B wire), NaN, and NULL guards.
+- **Host Python-vs-C parity suite (`tests/test_rules_c_parity.py`):** Added 32
+  tests verifying **100% byte-for-byte wire frame parity** between
+  `sim/rules.py:decide()` and `mc_v0_rules_decide()` across default values,
+  14 unit/edge defects, `register_motion=True` (`latency_ticks=0, 2`),
+  invalid-argument non-mutation, and every tick of all 4 closed-loop scenes
+  (`clear`, `obstacle`, `corridor`, `slalom` × seeds `20261020..20261021`),
+  driving `RoverEnv` directly from C-encoded decision frames.
+- **Cortex-M55 footprint & stack audit (`#47698639783`, `mcp-ci-test` @
+  `6f34f5d`):**
+  - `firmware/micro_classifier_rules.c`: `-O2` `.text = 8,724 B`, `.rodata = 3 B`,
+    max function stack `1,032 B`, dynamic stack `none`; `-Os` `.text = 7,736 B`,
+    `.rodata = 3 B`, max function stack `1,016 B`, dynamic stack `none`.
+  - Linked QEMU `mps3-an547` test ELF (all 6 `firmware/*.c` + startup/runner +
+    `libm`/`libc`): `-O2` `32,664 B` text / `296 B` data / `9,560 B` bss;
+    `-Os` `30,712 B` text / `296 B` data / `9,560 B` bss — both `ALL CHECKS PASSED`.
+- **Verification & failed run retained:**
+  - `#47697646160` (`mcp-ci-test` @ `80c8167`): failed due to partial MCP
+    workspace state missing the first edit batch (`micro_classifier_rules.h` /
+    `CRulesConfig`).
+  - `#47698639783` (`mcp-ci-test` @ `6f34f5d`): all 4 triggered jobs passed —
+    `Lint, C/Arm & Fast Core Tests` (Ruff, `git diff --check`, **1,238 passed +
+    1 known QDQ xfail in 252.66 s**), `C Static Analysis & Cortex-M55 Build
+    Audit` (GCC `-fanalyzer`, Clang C11, 36 objects, zero dynamic stack), and
+    `Cortex-M55 Linked Execution (QEMU mps3-an547)` (`-O2` and `-Os` PASS).
+- **Evidence limits:** `firmware/micro_classifier_rules.c` is an unqualified
+  synthetic simulation heuristic reference executed on host and QEMU
+  `mps3-an547`; it is not STM32N6570-DK board firmware, physical VL53L8CX
+  integration, cycle-accurate timing, or Q0-Q4 qualification. All qualification
+  and admission flags remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

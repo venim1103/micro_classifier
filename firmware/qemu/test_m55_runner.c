@@ -14,6 +14,7 @@
 #include "micro_classifier_heads.h"
 #include "micro_classifier_history.h"
 #include "micro_classifier_math.h"
+#include "micro_classifier_rules.h"
 
 void qemu_puts(const char *text);
 
@@ -503,6 +504,159 @@ static void test_math_heads_and_assembly(void) {
           "assemble_reject_nan_feature");
 }
 
+static void fill_floor_frame(mc_v0_rules_input *in, const mc_v0_rules_config *cfg) {
+    memset(in, 0, sizeof(*in));
+    in->tick = 0u;
+    in->time_s = 0.0;
+    in->tof_sample_tick = 0u;
+    in->tof_age_s = 0.0;
+    in->ego_sample_tick = 0u;
+    in->ego_age_s = 0.0;
+    in->has_tof_sample_tick = 1u;
+    in->ego[0] = 0.0f;
+    in->ego[1] = 0.0f;
+    in->ego[2] = 4.0f;
+    in->ego[3] = 0.0f;
+    in->goal_body_m[0] = 4.0f;
+    in->goal_body_m[1] = 0.0f;
+    /* Populate lower 4 rows (rows 4..7) with exact flat-floor returns. */
+    double half_fov = cfg->field_of_view * 0.5;
+    double step = -cfg->field_of_view / 7.0;
+    for (size_t row = 4u; row < 8u; ++row) {
+        double el = (row == 7u) ? (-half_fov) : (half_fov + (double)row * step);
+        double floor_r = -cfg->tof_mount_height / sin(el);
+        for (size_t col = 0u; col < 8u; ++col) {
+            size_t cell = row * 8u + col;
+            in->tof_valid[cell] = 1u;
+            in->tof_m[cell] = (float)floor_r;
+        }
+    }
+}
+
+static void test_rules_engine(void) {
+    mc_v0_rules_config cfg;
+    mc_v0_rules_settings set;
+    mc_v0_rules_config_default(&cfg);
+    mc_v0_rules_settings_default(&set);
+    cfg.noise_std = 0.0;
+    cfg.latency_ticks = 0u;
+
+    /* 1. Clear floor-only scene -> OK, blocked=0, sector=1 (centre), tier=3, 100-byte wire */
+    static mc_v0_rules_input in;
+    fill_floor_frame(&in, &cfg);
+    mc_v0_decision dec = {0};
+    check(mc_v0_rules_decide(&in, &cfg, &set, &dec) == MC_V0_RULES_OK, "rules_clear_call");
+    check(dec.status == MC_V0_STATUS_OK &&
+              dec.catalogue_version == MC_V0_RULES_CATALOGUE_VERSION &&
+              dec.model_version == MC_V0_RULES_MODEL_VERSION &&
+              dec.answer_mask == MC_V0_RULES_ANSWER_MASK &&
+              dec.answers[0].selected == MC_V0_PATH_BLOCKED_FALSE &&
+              dec.answers[1].selected == MC_V0_CLEAR_SECTOR_CENTRE &&
+              dec.answers[2].selected == MC_V0_SPEED_TIER_3,
+          "rules_clear_selections");
+    uint8_t wire[MC_V0_MAX_FRAME_SIZE];
+    size_t written = 0u;
+    check(mc_v0_encode_decision(&dec, wire, sizeof(wire), &written) == MC_V0_ENCODE_OK &&
+              written == 100u,
+          "rules_clear_encode_100b");
+
+    /* 2. Outer-column shoulder obstacle at 0.35 m -> blocked=1, tier=0 */
+    fill_floor_frame(&in, &cfg);
+    in.ego[0] = 0.6f;
+    in.tof_valid[3u * 8u + 0u] = 1u;
+    in.tof_m[3u * 8u + 0u] = 0.35f;
+    check(mc_v0_rules_decide(&in, &cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_OK &&
+              dec.answers[0].selected == MC_V0_PATH_BLOCKED_TRUE &&
+              dec.answers[2].selected == MC_V0_SPEED_TIER_0,
+          "rules_outer_shoulder_blocked");
+
+    /* 3. Turning reaction sweep: obstacle at (col 0, 0.50 m), age=0.20s */
+    mc_v0_rules_config turn_cfg = cfg;
+    turn_cfg.latency_ticks = 4u;
+    mc_v0_rules_settings turn_set = set;
+    turn_set.has_max_age_s = 1u;
+    turn_set.max_age_s = 0.25;
+    fill_floor_frame(&in, &turn_cfg);
+    in.tick = 4u;
+    in.time_s = 0.20;
+    in.tof_sample_tick = 0u;
+    in.tof_age_s = 0.20;
+    in.ego_sample_tick = 4u;
+    in.ego_age_s = 0.0;
+    in.ego[0] = 0.6f;
+    in.ego[1] = 1.5f;
+    in.tof_valid[3u * 8u + 0u] = 1u;
+    in.tof_m[3u * 8u + 0u] = 0.50f;
+    mc_v0_decision turning = {0};
+    check(mc_v0_rules_decide(&in, &turn_cfg, &turn_set, &turning) == MC_V0_RULES_OK &&
+              turning.status == MC_V0_STATUS_OK &&
+              turning.answers[0].selected == MC_V0_PATH_BLOCKED_TRUE,
+          "rules_turning_reaction_blocked");
+    in.ego[1] = 0.0f;
+    mc_v0_decision straight = {0};
+    check(mc_v0_rules_decide(&in, &turn_cfg, &turn_set, &straight) == MC_V0_RULES_OK &&
+              straight.status == MC_V0_STATUS_OK &&
+              straight.answers[0].selected == MC_V0_PATH_BLOCKED_FALSE,
+          "rules_straight_reaction_clear");
+
+    /* 4. Motion-registered shift catches stale close hit at 0.53 m */
+    mc_v0_rules_config reg_cfg = cfg;
+    reg_cfg.latency_ticks = 2u;
+    fill_floor_frame(&in, &reg_cfg);
+    in.tick = 3u;
+    in.time_s = 0.15;
+    in.tof_sample_tick = 0u;
+    in.tof_age_s = 0.15;
+    in.ego_sample_tick = 3u;
+    in.ego_age_s = 0.0;
+    in.ego[0] = 0.6f;
+    in.tof_valid[3u * 8u + 3u] = 1u;
+    in.tof_m[3u * 8u + 3u] = 0.53f;
+    in.has_history = 1u;
+    in.history_count = 8u;
+    for (size_t s = 4u; s < 8u; ++s) {
+        in.history_valid[s] = 1u;
+        memcpy(in.history_ego[s], in.ego, sizeof(in.ego));
+    }
+    mc_v0_decision unreg = {0};
+    mc_v0_decision reg = {0};
+    mc_v0_rules_settings reg_set = set;
+    reg_set.register_motion = 1u;
+    check(mc_v0_rules_decide(&in, &reg_cfg, &set, &unreg) == MC_V0_RULES_OK &&
+              unreg.status == MC_V0_STATUS_OK &&
+              unreg.answers[0].selected == MC_V0_PATH_BLOCKED_FALSE,
+          "rules_unregistered_clear");
+    check(mc_v0_rules_decide(&in, &reg_cfg, &reg_set, &reg) == MC_V0_RULES_OK &&
+              reg.status == MC_V0_STATUS_OK &&
+              reg.answers[0].selected == MC_V0_PATH_BLOCKED_TRUE &&
+              reg.answers[2].selected == MC_V0_SPEED_TIER_0,
+          "rules_registered_blocked");
+
+    /* 5. Stale and out-of-domain rejections + NULL argument guard */
+    fill_floor_frame(&in, &cfg);
+    in.tick = 2u;
+    in.time_s = 0.10;
+    in.tof_sample_tick = 0u;
+    in.tof_age_s = 0.10;
+    in.ego_sample_tick = 2u;
+    in.ego_age_s = 0.0;
+    check(mc_v0_rules_decide(&in, &cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_REJECT_STALE_INPUT && dec.answer_mask == 0u,
+          "rules_reject_stale");
+    check(mc_v0_encode_decision(&dec, wire, sizeof(wire), &written) == MC_V0_ENCODE_OK &&
+              written == 36u,
+          "rules_reject_stale_encode_36b");
+
+    fill_floor_frame(&in, &cfg);
+    in.ego[0] = NAN;
+    check(mc_v0_rules_decide(&in, &cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_REJECT_OUT_OF_DOMAIN && dec.answer_mask == 0u,
+          "rules_reject_nan_ego");
+    check(mc_v0_rules_decide(NULL, &cfg, &set, &dec) == MC_V0_ERROR_ARGUMENT,
+          "rules_reject_null_input");
+}
+
 int main(void) {
     qemu_puts("[QEMU-M55] Starting Cortex-M55 hard-float reference suite...\n");
     test_codec_and_golden();
@@ -510,6 +664,7 @@ int main(void) {
     test_stream_stress();
     test_history();
     test_math_heads_and_assembly();
+    test_rules_engine();
     if (g_failures == 0) {
         qemu_puts("[QEMU-M55] ALL CHECKS PASSED\n");
         return 0;

@@ -31,11 +31,11 @@ from interface.protocol import (
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = tuple(
     ROOT / "firmware" / f"micro_classifier_{name}.c"
-    for name in ("codec", "history", "math", "heads", "assembly")
+    for name in ("codec", "history", "math", "heads", "assembly", "rules")
 )
 HEADERS = tuple(
     ROOT / "firmware/include" / f"micro_classifier_{name}.h"
-    for name in ("protocol", "codec", "history", "math", "heads", "assembly")
+    for name in ("protocol", "codec", "history", "math", "heads", "assembly", "rules")
 )
 
 
@@ -114,6 +114,56 @@ class CStream(ctypes.Structure):
         ("buffer", ctypes.c_uint8 * 128),
         ("used", ctypes.c_size_t),
         ("rejected_frames", ctypes.c_uint32),
+    ]
+
+
+class CRulesConfig(ctypes.Structure):
+    _fields_ = [
+        ("dt", ctypes.c_double),
+        ("radius", ctypes.c_double),
+        ("max_speed", ctypes.c_double),
+        ("acceleration", ctypes.c_double),
+        ("max_turn_rate", ctypes.c_double),
+        ("field_of_view", ctypes.c_double),
+        ("max_range", ctypes.c_double),
+        ("noise_std", ctypes.c_double),
+        ("tof_mount_height", ctypes.c_double),
+        ("tof_mount_pitch", ctypes.c_double),
+        ("latency_ticks", ctypes.c_uint32),
+        ("odometry_latency_ticks", ctypes.c_uint32),
+        ("history_ticks", ctypes.c_uint32),
+        ("has_tof_mount_height", ctypes.c_uint8),
+    ]
+
+
+class CRulesSettings(ctypes.Structure):
+    _fields_ = [
+        ("floor_band_m", ctypes.c_double),
+        ("max_age_s", ctypes.c_double),
+        ("has_max_age_s", ctypes.c_uint8),
+        ("register_motion", ctypes.c_uint8),
+    ]
+
+
+class CRulesInput(ctypes.Structure):
+    _fields_ = [
+        ("tick", ctypes.c_uint32),
+        ("time_s", ctypes.c_double),
+        ("tof_sample_tick", ctypes.c_uint32),
+        ("tof_age_s", ctypes.c_double),
+        ("ego_sample_tick", ctypes.c_uint32),
+        ("ego_age_s", ctypes.c_double),
+        ("ego", ctypes.c_float * 4),
+        ("goal_body_m", ctypes.c_float * 2),
+        ("tof_m", ctypes.c_float * 64),
+        ("tof_valid", ctypes.c_uint8 * 64),
+        ("has_tof_sample_tick", ctypes.c_uint8),
+        ("has_history", ctypes.c_uint8),
+        ("history_count", ctypes.c_uint32),
+        ("history_ego", (ctypes.c_float * 4) * 8),
+        ("history_tof_m", (ctypes.c_float * 64) * 8),
+        ("history_tof_valid", (ctypes.c_uint8 * 64) * 8),
+        ("history_valid", ctypes.c_uint8 * 8),
     ]
 
 
@@ -276,6 +326,17 @@ def bind_native(path):
         "mc_v0_stream_flush": (
             ctypes.c_int,
             [ctypes.POINTER(CStream), CPacketHandler, ctypes.c_void_p],
+        ),
+        "mc_v0_rules_config_default": (None, [ctypes.POINTER(CRulesConfig)]),
+        "mc_v0_rules_settings_default": (None, [ctypes.POINTER(CRulesSettings)]),
+        "mc_v0_rules_decide": (
+            ctypes.c_int,
+            [
+                ctypes.POINTER(CRulesInput),
+                ctypes.POINTER(CRulesConfig),
+                ctypes.POINTER(CRulesSettings),
+                ctypes.POINTER(CDecision),
+            ],
         ),
     }
     for name, (return_type, arguments) in signatures.items():

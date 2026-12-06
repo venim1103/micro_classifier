@@ -978,6 +978,57 @@ no-PC / no-hardware development:
   physical sensor/board validation. All qualification and admission flags remain
   false.
 
+## 479. Swept-Trajectory Rules Upgrade and Closed-Loop Regression Suite (2026-12-06)
+
+Following the live Cloud Lab baseline scorecard (`#47556909055`: 4/8 success,
+2 `slalom` collisions, 2 `obstacle` timeouts, 25 false clears), upgraded the
+diagnostic observation-only heuristic in `sim/rules.py` (`aec1822`) and added
+19 unit and closed-loop regression tests in `tests/test_rules.py`:
+
+- **Changes (`sim/rules.py`, `tests/test_rules.py`):**
+  - Replaced 1-D centre-column radial checks with 2D swept-trajectory clearance
+    (`_sweep_polyline`, `_polyline_clear`, `_registered_points`) across all 8
+    columns, accounting for current turn rate during reaction (`age + dt`),
+    rover radius and `4 * noise_std` margin (zero extra margin when
+    `noise_std == 0`, preserving all prior noiseless fixtures and
+    `_registered_columns`).
+  - Added `_historical_blindspot_points` to retain module-side history ToF
+    obstacle returns that rotated outside `±22.5°` (aligned to `tof_sample_tick`
+    when `register_motion=False`, current tick when `register_motion=True`).
+  - Aligned `decide()`'s `centre` lookahead curve with `host_action()`'s
+    goal-tracking turn, capped lookahead horizons by `goal_dist`, capped
+    side-sector turning speed tiers against turning braking curves, and removed
+    the `|bearing| > fov/2` stall deadlock in `host_action()`.
+  - Added outer-column shoulder, turning-reaction, straight-hold, blind-spot
+    history, and 12-episode closed-loop (`clear`/`obstacle`/`corridor`/`slalom`
+    × seeds `20261020..20261022`) regression tests in `tests/test_rules.py`.
+- **Failed checks retained (`mcp-ci-test`):**
+  - `#47558574710`: 0 collisions across all 12 episodes, 6 `obstacle`/`slalom`
+    timeouts (deadlock when `blocked == 0` and `tier == 0`) + 1 unit fixture
+    range error.
+  - `#47559444071`: 6 `obstacle`/`slalom` collisions (blind-spot flank turns
+    after rotating past `±22.5°`).
+  - `#47560307636`, `#47566585503`, `#47568262986`, `#47569132612`,
+    `#47573357315`: iterative diagnosis of back-wall lookahead (`corridor`),
+    blind-spot frame alignment, turning speed cap and `centre` curve mismatch.
+  - `#47572017513`: 12/12 episodes succeeded with 0 collisions and 0 timeouts;
+    3 `slalom` seeds had 1/3/1 unregistered-latency `false_clear` ticks vs the
+    strict `== 0` assertion.
+- **Verification:** GitHub Actions CI run `#47578494262` on `mcp-ci-test`
+  (`131a773`, identical diff to `aec1822`) passed `Lint, C/Arm & Fast Core
+  Tests`: Ruff lint, `git diff --check`, and **1,187 passed + 1 known QDQ
+  xfail in 107.64 s**, with 12/12 closed-loop episodes succeeding (0 collisions,
+  0 timeouts, 0 false clears on `clear`/`corridor`/`obstacle`, `<= 3` on
+  `slalom`). Full `main` CI (including 5,517 `tests/test_sim.py`, C static
+  analysis, build audit and QEMU Cortex-M55) and a fresh Cloud Lab
+  `rules-scorecard` follow on push.
+- **Evidence limits:** These remain quarantined synthetic simulation heuristic
+  diagnostics using synthetic point-ray ToF and zero odometry error; no
+  physical VL53L8CX response, calibrated probability, accepted dataset, or
+  Q0-Q4 admission/qualification flag is claimed. All qualification and
+  admission flags remain false. Next: Increment 2 — expand QEMU Cortex-M55,
+  protocol/rules edge-case, and fuzz/parity regression tests.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

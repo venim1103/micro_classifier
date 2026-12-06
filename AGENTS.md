@@ -31,13 +31,11 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§478 (2026-12-05) for the whole-repository review
-and completed cloud verification workbench: doc refresh (`0f49b74`), GitHub
-Actions CI (`07ec29e`, `0690b21`), low-blast-radius fixes (`9a9c413`), fast core
-test split (`112232a`), host CPU QDQ stabilization (`6409dfe`), Cortex-M55
-linked QEMU execution (`fc3ae8f`: `firmware/qemu/`), and on-demand Cloud Lab
-(`.github/workflows/lab.yml`). Historical checkpoints §§1-473 are indexed
-through the [REVIEW.md][review] Reading Map; do not append historical
+Read [REVIEW.md][review] §474-§479 (2026-12-06) for the whole-repository review,
+cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`), and
+swept-trajectory diagnostic rules upgrade (`aec1822`: 12/12 closed-loop scenes
+passing with 0 collisions and 0 timeouts). Historical checkpoints §§1-473 are
+indexed through the [REVIEW.md][review] Reading Map; do not append historical
 checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
@@ -51,7 +49,7 @@ checkpoint logs here.
 2. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
    licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
    and deferred learned/D4/SC18 work.
-3. Cloud verification workbench: `ci.yml` runs fast core tests (1,168 tests),
+3. Cloud verification workbench: `ci.yml` runs fast core tests (1,187 tests),
    GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit, and linked
    Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with path-filtered
    `tests/test_sim.py` on temporary branches and full runs on `main`/PRs.

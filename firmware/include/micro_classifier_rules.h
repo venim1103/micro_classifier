@@ -53,6 +53,12 @@ typedef struct {
     uint8_t history_valid[MC_V0_RULES_HISTORY_TICKS];
 } mc_v0_rules_input;
 
+typedef struct {
+    double speed_m_s;
+    double turn_rate_rad_s;
+    uint8_t admitted;
+} mc_v0_host_action;
+
 void mc_v0_rules_config_default(mc_v0_rules_config *config);
 void mc_v0_rules_settings_default(mc_v0_rules_settings *settings);
 
@@ -65,5 +71,20 @@ mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
                                 const mc_v0_rules_config *config,
                                 const mc_v0_rules_settings *settings,
                                 mc_v0_decision *output);
+
+/* Diagnostic host wire-safety consumer matching sim/rules.py:host_action().
+ * Decodes state_frame and decision_frame via mc_v0_decode_{state,decision}(),
+ * enforces wire/catalogue/sequence/timestamp/validity/staleness gates, and
+ * commands fail-closed braking (0.0, 0.0, admitted=0) on any absence,
+ * corruption, rejection, or sector == NONE.
+ * Returns MC_V0_ERROR_ARGUMENT only if config/settings/output is invalid/NULL.
+ */
+mc_v0_result mc_v0_rules_host_action(const uint8_t *state_frame,
+                                     size_t state_length,
+                                     const uint8_t *decision_frame,
+                                     size_t decision_length,
+                                     const mc_v0_rules_config *config,
+                                     const mc_v0_rules_settings *settings,
+                                     mc_v0_host_action *output);
 
 #endif

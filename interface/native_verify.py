@@ -167,6 +167,14 @@ class CRulesInput(ctypes.Structure):
     ]
 
 
+class CHostAction(ctypes.Structure):
+    _fields_ = [
+        ("speed_m_s", ctypes.c_double),
+        ("turn_rate_rad_s", ctypes.c_double),
+        ("admitted", ctypes.c_uint8),
+    ]
+
+
 CPacketHandler = ctypes.CFUNCTYPE(None, ctypes.POINTER(CPacket), ctypes.c_void_p)
 
 
@@ -336,6 +344,18 @@ def bind_native(path):
                 ctypes.POINTER(CRulesConfig),
                 ctypes.POINTER(CRulesSettings),
                 ctypes.POINTER(CDecision),
+            ],
+        ),
+        "mc_v0_rules_host_action": (
+            ctypes.c_int,
+            [
+                byte_pointer,
+                ctypes.c_size_t,
+                byte_pointer,
+                ctypes.c_size_t,
+                ctypes.POINTER(CRulesConfig),
+                ctypes.POINTER(CRulesSettings),
+                ctypes.POINTER(CHostAction),
             ],
         ),
     }

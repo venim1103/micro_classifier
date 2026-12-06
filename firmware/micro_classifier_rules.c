@@ -1061,3 +1061,87 @@ mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
     }
     return MC_V0_RULES_OK;
 }
+
+mc_v0_result mc_v0_rules_host_action(const uint8_t *state_frame,
+                                     size_t state_length,
+                                     const uint8_t *decision_frame,
+                                     size_t decision_length,
+                                     const mc_v0_rules_config *config,
+                                     const mc_v0_rules_settings *settings,
+                                     mc_v0_host_action *output) {
+    if (output == NULL || !valid_config(config) || !valid_settings(settings)) {
+        return MC_V0_ERROR_ARGUMENT;
+    }
+    output->speed_m_s = 0.0;
+    output->turn_rate_rad_s = 0.0;
+    output->admitted = 0u;
+
+    if (state_frame == NULL || decision_frame == NULL) {
+        return MC_V0_RULES_OK;
+    }
+
+    mc_v0_state state = {0};
+    mc_v0_decision decision = {0};
+    if (mc_v0_decode_state(state_frame, state_length, &state) != MC_V0_DECODE_OK ||
+        mc_v0_decode_decision(decision_frame, decision_length, &decision) != MC_V0_DECODE_OK) {
+        return MC_V0_RULES_OK;
+    }
+
+    double max_age = settings->has_max_age_s
+                         ? settings->max_age_s
+                         : (double)(config->latency_ticks + 1u) * config->dt;
+    uint32_t max_age_us = state.ages_us[0];
+    if (state.ages_us[1] > max_age_us) {
+        max_age_us = state.ages_us[1];
+    }
+    if (state.ages_us[2] > max_age_us) {
+        max_age_us = state.ages_us[2];
+    }
+
+    if (decision.status != MC_V0_STATUS_OK ||
+        decision.catalogue_version != MC_V0_RULES_CATALOGUE_VERSION ||
+        decision.answer_mask != MC_V0_RULES_ANSWER_MASK ||
+        decision.sequence != state.sequence ||
+        decision.timestamp_us != state.timestamp_us ||
+        (state.validity & UINT16_C(7)) != UINT16_C(7) ||
+        ((double)max_age_us / 1000000.0) > max_age + 1e-12) {
+        return MC_V0_RULES_OK;
+    }
+
+    uint8_t blocked = decision.answers[0].selected;
+    uint8_t sector = decision.answers[1].selected;
+    uint8_t tier = decision.answers[2].selected;
+    if (sector == MC_V0_CLEAR_SECTOR_NONE) {
+        return MC_V0_RULES_OK;
+    }
+
+    double goal_x = (double)state.goal_m[0];
+    double goal_y = (double)state.goal_m[1];
+    double bearing = atan2(goal_y, goal_x);
+    double goal_dist = hypot(goal_x, goal_y);
+
+    double turn = 0.0;
+    if (sector == MC_V0_CLEAR_SECTOR_LEFT) {
+        turn = config->max_turn_rate;
+    } else if (sector == MC_V0_CLEAR_SECTOR_RIGHT) {
+        turn = -config->max_turn_rate;
+    } else if (fabs(bearing) <= config->field_of_view / 6.0) {
+        turn = clamp_val(2.0 * bearing, -config->max_turn_rate, config->max_turn_rate);
+    } else {
+        turn = 0.0;
+    }
+
+    double speed = 0.0;
+    if (!blocked && tier > 0u) {
+        double tier_speed = config->max_speed * (double)tier / 3.0;
+        if (sector == MC_V0_CLEAR_SECTOR_LEFT || sector == MC_V0_CLEAR_SECTOR_RIGHT) {
+            tier_speed = fmin(tier_speed, config->max_speed * 2.0 / 3.0);
+        }
+        speed = fmin(tier_speed, goal_dist);
+    }
+
+    output->speed_m_s = speed;
+    output->turn_rate_rad_s = turn;
+    output->admitted = 1u;
+    return MC_V0_RULES_OK;
+}

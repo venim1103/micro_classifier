@@ -1144,6 +1144,56 @@ parity on host and linked execution in QEMU Cortex-M55:
   integration, cycle-accurate timing, or Q0-Q4 qualification. All qualification
   and admission flags remain false.
 
+## 482. ISO C11 Host Wire-Safety Consumer (`mc_v0_rules_host_action`) & Closed-Loop Parity (2026-12-07)
+
+Full `main` CI (`#47699818270` on `f852004`) passed across all 5 jobs. Ported
+`sim/rules.py:host_action()` into `firmware/micro_classifier_rules.c` so both
+the module-side rules decision engine and host-side fail-closed wire-safety
+consumer exist in strict ISO C11 with no HAL or dynamic allocation:
+
+- **C11 host wire consumer (`firmware/include/micro_classifier_rules.h`,
+  `firmware/micro_classifier_rules.c`):**
+  - Added `mc_v0_host_action` (`speed_m_s`, `turn_rate_rad_s`, `admitted`) and
+    `mc_v0_rules_host_action()`, decoding both `state_frame` and
+    `decision_frame` via `mc_v0_decode_{state,decision}()`.
+  - Enforces all wire-safety gates (`status == OK`, `catalogue_version == 1`,
+    `answer_mask == 7`, sequence and timestamp match, `(validity & 7) == 7`,
+    and staleness against `max_age`), failing closed to braking (`0.0, 0.0,
+    admitted = 0`) on `NULL` frames, corruption, rejection, or `sector == NONE`,
+    while preserving side-sector speed capping, tier-0 in-place pivoting, and
+    centre straight-hold when `|bearing| > fov / 6`.
+- **Host parity & QEMU verification (`interface/native_verify.py`,
+  `firmware/qemu/test_m55_runner.c`, `tests/test_rules_c_parity.py`):**
+  - Bound `CHostAction` and `mc_v0_rules_host_action` in `interface/native_verify.py`.
+  - Added `test_host_action_wire_consumer()` to `firmware/qemu/test_m55_runner.c`
+    exercising a full C11 round-trip (`mc_v0_encode_state` →
+    `mc_v0_rules_decide` → `mc_v0_encode_decision` → `mc_v0_rules_host_action`)
+    plus side-sector cap, tier-0 pivot, centre straight-hold, and 8 fail-closed /
+    non-mutation checks on emulated Cortex-M55 hard-float.
+  - Upgraded `tests/test_rules_c_parity.py` closed-loop tests to drive
+    `RoverEnv` directly via full C11 `decide → encode → host_action` and verify
+    every tick against Python `host_action()` (`atol = 1e-12`), plus 20 new
+    wire-safety and invalid-argument non-mutation parity tests.
+- **Cortex-M55 footprint & stack audit (`#47709690512`, `mcp-ci-test` @
+  `9cb16ec`):**
+  - `firmware/micro_classifier_rules.c`: `-O2` `.text = 9,260 B` (`+536 B`),
+    `.rodata = 3 B`, max function stack `1,016 B` (`-16 B`), dynamic stack
+    `none`; `-Os` `.text = 8,276 B` (`+540 B`), `.rodata = 3 B`, max function
+    stack `992 B` (`-24 B`), dynamic stack `none`.
+  - Linked QEMU `mps3-an547` test ELF (all 6 `firmware/*.c` + startup/runner +
+    `libm`/`libc`): `-O2` `35,608 B` text / `296 B` data / `12,656 B` bss;
+    `-Os` `33,712 B` text / `296 B` data / `12,656 B` bss — both `ALL CHECKS PASSED`.
+- **Verification (`#47709690512` on `mcp-ci-test` @ `9cb16ec`):** All 4
+  triggered jobs passed — `Lint, C/Arm & Fast Core Tests` (Ruff, `git diff --check`,
+  **1,258 passed + 1 known QDQ xfail in 126.38 s**), `C Static Analysis &
+  Cortex-M55 Build Audit` (GCC `-fanalyzer`, Clang C11, 36 objects, zero
+  dynamic stack), and `Cortex-M55 Linked Execution (QEMU mps3-an547)` (`-O2`
+  and `-Os` PASS). Full `main` CI follows on push.
+- **Evidence limits:** `mc_v0_rules_host_action()` is a diagnostic synthetic
+  wire-consumer reference verified on host and QEMU `mps3-an547`; it is not
+  board-validated actuation firmware or Q0-Q4 command-admission qualification.
+  All qualification and admission flags remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

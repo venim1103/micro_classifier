@@ -657,6 +657,190 @@ static void test_rules_engine(void) {
           "rules_reject_null_input");
 }
 
+static void encode_rules_selection(uint32_t seq, uint32_t ts_us,
+                                   uint8_t blocked, uint8_t sector, uint8_t tier,
+                                   uint8_t *wire, size_t *written) {
+    mc_v0_decision dec = {0};
+    dec.sequence = seq;
+    dec.timestamp_us = ts_us;
+    dec.status = MC_V0_STATUS_OK;
+    dec.model_version = MC_V0_RULES_MODEL_VERSION;
+    dec.catalogue_version = MC_V0_RULES_CATALOGUE_VERSION;
+    dec.answer_mask = MC_V0_RULES_ANSWER_MASK;
+
+    static const uint8_t types[3] = {MC_V0_TYPE_NOUL, MC_V0_TYPE_CHOICE, MC_V0_TYPE_SCORE};
+    static const uint8_t counts[3] = {2u, 4u, 4u};
+    const uint8_t sel[3] = {blocked, sector, tier};
+    for (size_t q = 0u; q < 3u; ++q) {
+        dec.answers[q].question_id = (uint8_t)(q + 1u);
+        dec.answers[q].answer_type = types[q];
+        dec.answers[q].selected = sel[q];
+        dec.answers[q].option_count = counts[q];
+        dec.answers[q].probabilities[sel[q]] = 1.0f;
+    }
+    check(mc_v0_encode_decision(&dec, wire, MC_V0_MAX_FRAME_SIZE, written) == MC_V0_ENCODE_OK &&
+              *written == 100u,
+          "helper_encode_rules_selection");
+}
+
+static void test_host_action_wire_consumer(void) {
+    mc_v0_rules_config cfg;
+    mc_v0_rules_settings set;
+    mc_v0_rules_config_default(&cfg);
+    mc_v0_rules_settings_default(&set);
+
+    /* 1. End-to-end C11 loop: state -> rules_decide -> encode -> host_action */
+    static mc_v0_rules_input in;
+    mc_v0_rules_config clear_cfg = cfg;
+    clear_cfg.noise_std = 0.0;
+    clear_cfg.latency_ticks = 0u;
+    fill_floor_frame(&in, &clear_cfg);
+    in.tick = 10u;
+    in.time_s = 0.50;
+    in.tof_sample_tick = 10u;
+    in.tof_age_s = 0.0;
+    in.ego_sample_tick = 10u;
+    in.ego_age_s = 0.0;
+
+    mc_v0_state st = {0};
+    st.sequence = 10u;
+    st.timestamp_us = 500000u;
+    st.validity = 7u;
+    st.task_id = MC_V0_TASK_GOAL_REACHING;
+    st.ages_us[0] = 0u;
+    st.ages_us[1] = 0u;
+    st.ages_us[2] = 0u;
+    st.ages_us[3] = MC_V0_UNKNOWN_AGE_US;
+    st.ages_us[4] = MC_V0_UNKNOWN_AGE_US;
+    st.goal_m[0] = 4.0f;
+    st.goal_m[1] = 0.0f;
+
+    uint8_t state_wire[MC_V0_STATE_FRAME_SIZE];
+    uint8_t dec_wire[MC_V0_MAX_FRAME_SIZE];
+    size_t state_len = 0u;
+    size_t dec_len = 0u;
+    check(mc_v0_encode_state(&st, state_wire, sizeof(state_wire), &state_len) == MC_V0_ENCODE_OK,
+          "host_e2e_encode_state");
+    mc_v0_decision dec = {0};
+    check(mc_v0_rules_decide(&in, &clear_cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_OK,
+          "host_e2e_decide");
+    check(mc_v0_encode_decision(&dec, dec_wire, sizeof(dec_wire), &dec_len) == MC_V0_ENCODE_OK,
+          "host_e2e_encode_decision");
+
+    mc_v0_host_action act = {0};
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &clear_cfg, &set,
+                                  &act) == MC_V0_RULES_OK &&
+              act.admitted == 1u &&
+              fabs(act.speed_m_s - 0.6) <= 1e-12 &&
+              fabs(act.turn_rate_rad_s) <= 1e-12,
+          "host_e2e_clear_full_speed");
+
+    /* 2. Side-sector speed cap (sector=RIGHT, tier=3 -> speed=0.4, turn=-1.5) */
+    encode_rules_selection(10u, 500000u, 0u, MC_V0_CLEAR_SECTOR_RIGHT, 3u, dec_wire, &dec_len);
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 1u &&
+              fabs(act.speed_m_s - 0.4) <= 1e-12 &&
+              fabs(act.turn_rate_rad_s + 1.5) <= 1e-12,
+          "host_side_sector_cap");
+
+    /* 3. Tier-0 in-place pivot (sector=LEFT, tier=0 -> speed=0.0, turn=+1.5) */
+    encode_rules_selection(10u, 500000u, 0u, MC_V0_CLEAR_SECTOR_LEFT, 0u, dec_wire, &dec_len);
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 1u &&
+              act.speed_m_s == 0.0 &&
+              fabs(act.turn_rate_rad_s - 1.5) <= 1e-12,
+          "host_tier0_pivot");
+
+    /* 4. Centre straight-hold when |bearing| > fov/6 (goal at -0.6 rad) */
+    mc_v0_state off_st = st;
+    off_st.goal_m[0] = (float)(3.0 * cos(-0.6));
+    off_st.goal_m[1] = (float)(3.0 * sin(-0.6));
+    check(mc_v0_encode_state(&off_st, state_wire, sizeof(state_wire), &state_len) ==
+              MC_V0_ENCODE_OK,
+          "host_off_bearing_encode_state");
+    encode_rules_selection(10u, 500000u, 0u, MC_V0_CLEAR_SECTOR_CENTRE, 3u, dec_wire, &dec_len);
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 1u &&
+              fabs(act.speed_m_s - 0.6) <= 1e-12 &&
+              act.turn_rate_rad_s == 0.0,
+          "host_centre_straight_hold");
+
+    /* 5. Fail-closed wire safety gates */
+    /* 5a. NULL decision frame (absence) -> braking */
+    check(mc_v0_rules_host_action(state_wire, state_len, NULL, 0u, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 0u && act.speed_m_s == 0.0 && act.turn_rate_rad_s == 0.0,
+          "host_null_decision_brakes");
+
+    /* 5b. CRC-corrupted decision -> braking */
+    dec_wire[dec_len - 1u] ^= 0x01u;
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 0u && act.speed_m_s == 0.0 && act.turn_rate_rad_s == 0.0,
+          "host_bad_crc_brakes");
+
+    /* 5c. Catalogue 0 rejected even with matching sequence/timestamp */
+    check(mc_v0_rules_host_action(k_state_missing_health, sizeof(k_state_missing_health),
+                                  k_decision_ok_synthetic, sizeof(k_decision_ok_synthetic),
+                                  &cfg, &set, &act) == MC_V0_RULES_OK &&
+              act.admitted == 0u && act.speed_m_s == 0.0 && act.turn_rate_rad_s == 0.0,
+          "host_cat0_rejected");
+
+    /* 5d. Sequence mismatch -> braking */
+    check(mc_v0_encode_state(&st, state_wire, sizeof(state_wire), &state_len) == MC_V0_ENCODE_OK,
+          "host_reencode_state");
+    encode_rules_selection(11u, 500000u, 0u, MC_V0_CLEAR_SECTOR_CENTRE, 3u, dec_wire, &dec_len);
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 0u && act.speed_m_s == 0.0 && act.turn_rate_rad_s == 0.0,
+          "host_seq_mismatch_brakes");
+
+    /* 5e. Stale host age (> 0.15 s) -> braking */
+    mc_v0_state stale_st = st;
+    stale_st.ages_us[0] = 200000u;
+    check(mc_v0_encode_state(&stale_st, state_wire, sizeof(state_wire), &state_len) ==
+              MC_V0_ENCODE_OK,
+          "host_encode_stale_state");
+    encode_rules_selection(10u, 500000u, 0u, MC_V0_CLEAR_SECTOR_CENTRE, 3u, dec_wire, &dec_len);
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 0u && act.speed_m_s == 0.0 && act.turn_rate_rad_s == 0.0,
+          "host_stale_age_brakes");
+
+    /* 5f. Sector NONE -> braking */
+    check(mc_v0_encode_state(&st, state_wire, sizeof(state_wire), &state_len) == MC_V0_ENCODE_OK,
+          "host_reencode_state_2");
+    encode_rules_selection(10u, 500000u, 0u, MC_V0_CLEAR_SECTOR_NONE, 3u, dec_wire, &dec_len);
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, &act) ==
+                  MC_V0_RULES_OK &&
+              act.admitted == 0u && act.speed_m_s == 0.0 && act.turn_rate_rad_s == 0.0,
+          "host_sector_none_brakes");
+
+    /* 5g. Missing validity bits (k_state_unknown) -> braking */
+    encode_rules_selection(0u, 0u, 0u, MC_V0_CLEAR_SECTOR_CENTRE, 3u, dec_wire, &dec_len);
+    check(mc_v0_rules_host_action(k_state_unknown, sizeof(k_state_unknown), dec_wire, dec_len,
+                                  &cfg, &set, &act) == MC_V0_RULES_OK &&
+              act.admitted == 0u && act.speed_m_s == 0.0 && act.turn_rate_rad_s == 0.0,
+          "host_missing_validity_brakes");
+
+    /* 5h. Invalid config/NULL output returns MC_V0_ERROR_ARGUMENT without mutating sentinel */
+    mc_v0_host_action sentinel = {1.25, -0.75, 1u};
+    mc_v0_rules_config bad_cfg = cfg;
+    bad_cfg.dt = 0.0;
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &bad_cfg, &set,
+                                  &sentinel) == MC_V0_ERROR_ARGUMENT &&
+              sentinel.speed_m_s == 1.25 && sentinel.turn_rate_rad_s == -0.75 &&
+              sentinel.admitted == 1u,
+          "host_bad_cfg_no_mutate");
+    check(mc_v0_rules_host_action(state_wire, state_len, dec_wire, dec_len, &cfg, &set, NULL) ==
+              MC_V0_ERROR_ARGUMENT,
+          "host_null_output_err");
+}
+
 int main(void) {
     qemu_puts("[QEMU-M55] Starting Cortex-M55 hard-float reference suite...\n");
     test_codec_and_golden();
@@ -665,6 +849,7 @@ int main(void) {
     test_history();
     test_math_heads_and_assembly();
     test_rules_engine();
+    test_host_action_wire_consumer();
     if (g_failures == 0) {
         qemu_puts("[QEMU-M55] ALL CHECKS PASSED\n");
         return 0;

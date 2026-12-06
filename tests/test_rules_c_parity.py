@@ -1,6 +1,7 @@
 """Host Python-vs-C parity tests for firmware/micro_classifier_rules.c."""
 
 import ctypes
+import math
 from dataclasses import replace
 
 import numpy as np
@@ -8,13 +9,24 @@ import pytest
 
 from interface.native_verify import (
     CDecision,
+    CHostAction,
     CRulesConfig,
     CRulesInput,
     CRulesSettings,
     build_native,
     native_frame,
 )
-from interface.protocol import decode_decision, encode_decision, encode_state
+from interface.protocol import (
+    QUESTIONS,
+    RULES_QUESTIONS,
+    Answer,
+    Decision,
+    State,
+    Status,
+    decode_decision,
+    encode_decision,
+    encode_state,
+)
 from sim.rover import Config, RoverEnv, make_scenario, state_from_observation
 from sim.rules import RuleSettings, decide, host_action
 
@@ -113,6 +125,35 @@ def _c_decide_frame(codec, observation, config, settings):
     )
     assert rc == 0
     return native_frame(codec, c_dec)
+
+
+def _c_host_action(codec, state_frame, decision_frame, config, settings):
+    c_cfg = _to_c_config(config)
+    c_set = _to_c_settings(settings)
+    c_act = CHostAction()
+    if state_frame is None:
+        s_buf = None
+        s_len = 0
+    else:
+        s_buf = (ctypes.c_uint8 * max(1, len(state_frame)))(*state_frame)
+        s_len = len(state_frame)
+    if decision_frame is None:
+        d_buf = None
+        d_len = 0
+    else:
+        d_buf = (ctypes.c_uint8 * max(1, len(decision_frame)))(*decision_frame)
+        d_len = len(decision_frame)
+    rc = codec.mc_v0_rules_host_action(
+        s_buf,
+        s_len,
+        d_buf,
+        d_len,
+        ctypes.byref(c_cfg),
+        ctypes.byref(c_set),
+        ctypes.byref(c_act),
+    )
+    assert rc == 0
+    return np.array([c_act.speed_m_s, c_act.turn_rate_rad_s]), int(c_act.admitted)
 
 
 def test_c_rules_defaults_match_python(native_rules):
@@ -233,9 +274,11 @@ def test_c_rules_closed_loop_matches_python_wire_frame_every_tick(native_rules, 
             f"{scene} seed={seed} tick={ticks}: "
             f"py={decode_decision(py_frame)} c={decode_decision(c_frame)}"
         )
-        # Drive the simulator directly using the C-produced wire frame!
-        action = host_action(state_frame, c_frame, config=config, settings=settings)
-        observation, _, terminated, truncated, info = env.step(action)
+        # Drive the simulator directly using C decide -> C encode -> C host_action!
+        py_action = host_action(state_frame, py_frame, config=config, settings=settings)
+        c_action, _ = _c_host_action(native_rules, state_frame, c_frame, config, settings)
+        np.testing.assert_allclose(c_action, py_action, rtol=0.0, atol=1e-12)
+        observation, _, terminated, truncated, info = env.step(c_action)
         done = terminated or truncated
         ticks += 1
     assert info["collision"] is False
@@ -257,13 +300,179 @@ def test_c_rules_register_motion_matches_python_every_tick(native_rules, scene, 
         py_frame = encode_decision(decide(observation, config=config, settings=settings))
         c_frame = _c_decide_frame(native_rules, observation, config, settings)
         assert c_frame == py_frame, f"{scene} lat={latency_ticks} tick={ticks}"
-        action = host_action(state_frame, c_frame, config=config, settings=settings)
-        observation, _, terminated, truncated, info = env.step(action)
+        py_action = host_action(state_frame, py_frame, config=config, settings=settings)
+        c_action, _ = _c_host_action(native_rules, state_frame, c_frame, config, settings)
+        np.testing.assert_allclose(c_action, py_action, rtol=0.0, atol=1e-12)
+        observation, _, terminated, truncated, info = env.step(c_action)
         done = terminated or truncated
         ticks += 1
     assert info["collision"] is False
     if latency_ticks == 0:
         assert info["success"] is True
+
+
+@pytest.mark.parametrize(
+    "case,expect_admitted",
+    [
+        ("none_decision", 0),
+        ("none_state", 0),
+        ("corrupted_crc", 0),
+        ("truncated_decision", 0),
+        ("catalogue_mismatch", 0),
+        ("sequence_mismatch", 0),
+        ("timestamp_mismatch", 0),
+        ("stale_host_age", 0),
+        ("missing_validity_bit", 0),
+        ("status_stale", 0),
+        ("status_fault", 0),
+        ("sector_none", 0),
+        ("tier_zero_pivots", 1),
+        ("blocked_pivots", 1),
+        ("side_sector_left_cap", 1),
+        ("side_sector_right_cap", 1),
+        ("centre_proportional_turn", 1),
+        ("centre_straight_hold", 1),
+        ("goal_dist_caps_speed", 1),
+    ],
+)
+def test_c_host_action_wire_safety_parity_with_python(native_rules, case, expect_admitted):
+    config = Config()
+    settings = RuleSettings()
+    state = State(sequence=7, timestamp_us=350000, goal_m=(3.0, 0.0, 0.0))
+    choices = (0, 1, 3)
+    status = Status.OK
+    catalogue_version = 1
+    model_version = 0
+    qmap = RULES_QUESTIONS
+    dec_seq = 7
+    dec_ts = 350000
+
+    if case == "catalogue_mismatch":
+        catalogue_version = 0
+        model_version = 1
+        qmap = QUESTIONS
+        choices = (0, 1, 3, 1)
+    elif case == "sequence_mismatch":
+        dec_seq = 8
+    elif case == "timestamp_mismatch":
+        dec_ts = 350001
+    elif case == "stale_host_age":
+        state = State(
+            sequence=7,
+            timestamp_us=350000,
+            ages_us=(0, 200000, 0, 0xFFFFFFFF, 0xFFFFFFFF),
+            goal_m=(3.0, 0.0, 0.0),
+        )
+    elif case == "missing_validity_bit":
+        state = State(
+            sequence=7,
+            timestamp_us=350000,
+            validity=5,
+            ages_us=(0, 0xFFFFFFFF, 0, 0xFFFFFFFF, 0xFFFFFFFF),
+            goal_m=(3.0, 0.0, 0.0),
+        )
+    elif case == "status_stale":
+        status = Status.REJECT_STALE_INPUT
+    elif case == "status_fault":
+        status = Status.FAULT
+    elif case == "sector_none":
+        choices = (0, 3, 3)
+    elif case == "tier_zero_pivots":
+        choices = (0, 0, 0)
+    elif case == "blocked_pivots":
+        choices = (1, 2, 3)
+    elif case == "side_sector_left_cap":
+        choices = (0, 0, 3)
+    elif case == "side_sector_right_cap":
+        choices = (0, 2, 3)
+    elif case == "centre_proportional_turn":
+        state = State(
+            sequence=7,
+            timestamp_us=350000,
+            goal_m=(3.0 * math.cos(0.1), 3.0 * math.sin(0.1), 0.0),
+        )
+    elif case == "centre_straight_hold":
+        state = State(
+            sequence=7,
+            timestamp_us=350000,
+            goal_m=(3.0 * math.cos(-0.6), 3.0 * math.sin(-0.6), 0.0),
+        )
+    elif case == "goal_dist_caps_speed":
+        state = State(sequence=7, timestamp_us=350000, goal_m=(0.15, 0.0, 0.0))
+
+    state_frame = None if case == "none_state" else encode_state(state)
+    if case == "none_decision":
+        decision_frame = None
+    else:
+        answers = (
+            ()
+            if status != Status.OK
+            else tuple(
+                Answer(
+                    question,
+                    tuple(float(index == choice) for index in range(len(options))),
+                    choice,
+                )
+                for (question, (_, options)), choice in zip(
+                    qmap.items(), choices, strict=True
+                )
+            )
+        )
+        decision = Decision(
+            sequence=dec_seq,
+            timestamp_us=dec_ts,
+            status=status,
+            model_version=model_version,
+            catalogue_version=catalogue_version,
+            answers=answers,
+        )
+        decision_frame = encode_decision(decision)
+        if case == "corrupted_crc":
+            mut = bytearray(decision_frame)
+            mut[-1] ^= 0x01
+            decision_frame = bytes(mut)
+        elif case == "truncated_decision":
+            decision_frame = decision_frame[:-5]
+
+    py_action = host_action(state_frame, decision_frame, config=config, settings=settings)
+    c_action, admitted = _c_host_action(
+        native_rules, state_frame, decision_frame, config, settings
+    )
+    assert admitted == expect_admitted
+    np.testing.assert_allclose(c_action, py_action, rtol=0.0, atol=1e-12)
+
+
+def test_c_host_action_rejects_invalid_arguments_without_mutating_output(native_rules):
+    c_cfg = _to_c_config(Config())
+    c_set = _to_c_settings(RuleSettings())
+    sentinel = CHostAction(speed_m_s=1.25, turn_rate_rad_s=-0.75, admitted=1)
+
+    bad_cfg = _to_c_config(Config())
+    bad_cfg.max_speed = 0.0
+    assert (
+        native_rules.mc_v0_rules_host_action(
+            None, 0, None, 0, ctypes.byref(bad_cfg), ctypes.byref(c_set), ctypes.byref(sentinel)
+        )
+        != 0
+    )
+    assert (sentinel.speed_m_s, sentinel.turn_rate_rad_s, sentinel.admitted) == (1.25, -0.75, 1)
+
+    bad_set = _to_c_settings(RuleSettings())
+    bad_set.floor_band_m = float("nan")
+    assert (
+        native_rules.mc_v0_rules_host_action(
+            None, 0, None, 0, ctypes.byref(c_cfg), ctypes.byref(bad_set), ctypes.byref(sentinel)
+        )
+        != 0
+    )
+    assert (sentinel.speed_m_s, sentinel.turn_rate_rad_s, sentinel.admitted) == (1.25, -0.75, 1)
+
+    assert (
+        native_rules.mc_v0_rules_host_action(
+            None, 0, None, 0, ctypes.byref(c_cfg), ctypes.byref(c_set), None
+        )
+        != 0
+    )
 
 
 def test_c_rules_rejects_invalid_arguments_without_mutating_output(native_rules):

@@ -1029,6 +1029,60 @@ diagnostic observation-only heuristic in `sim/rules.py` (`aec1822`) and added
   admission flags remain false. Next: Increment 2 — expand QEMU Cortex-M55,
   protocol/rules edge-case, and fuzz/parity regression tests.
 
+## 480. Expanded Cortex-M55 QEMU, Fuzz Parity & Wire-Safety Suites (2026-12-06)
+
+Increment 1 (`aec1822`, `773e5f0`) passed full `main` CI (`#47628284689`: all
+5 jobs green — 1,187 fast core + 5,517 `tests/test_sim.py` = 6,704 passed,
+C static analysis/build audit, and Cortex-M55 QEMU) and live Cloud Lab
+`rules-scorecard` (`#47628307698`: **8/8 SUCCESS, 0 collisions, 0 timeouts,
+4 false clears** vs 4/8 success / 2 collisions / 2 timeouts / 25 false clears
+prior).
+
+Increment 2 (`00e7267`) expands automated regression coverage across C/QEMU,
+Python/C wire parity, and rules safety invariants:
+
+- **Expanded Cortex-M55 QEMU suite (`firmware/qemu/test_m55_runner.c`,
+  `.github/workflows/ci.yml`, `.github/workflows/lab.yml`):** Exercises all 5
+  golden vectors bit-for-bit on emulated Cortex-M55 hard-float (`-O2` linked
+  ELF: 15,976 B text, 296 B data, 6,464 B bss; `-Os`: 14,984 B text), negative
+  and boundary codec rejections (NULL, short capacity, truncation, CRC, bad
+  magic with valid CRC, wrong kind, NaN/out-of-range state/probabilities,
+  catalogue-1 Q4 guard), prime-chunk stream framing stress with embedded false
+  `"MC"` sync headers, 20-tick history wrap-around and corruption guards,
+  subnormal/Inf/NaN math checks, full `256 x 5` max-dimension `mc_v0_dense_head`
+  stack execution, and non-mutating `mc_v0_assemble_decision` error paths. Both
+  workflows now always print QEMU output before asserting exit code 0.
+- **Deterministic fuzz parity & golden sync (`tests/test_fuzz_parity.py`):**
+  Verifies `firmware/qemu/test_m55_runner.c` byte arrays stay bit-exact with
+  `interface/golden_vectors.json`, runs 200 seeded Python/C state and decision
+  codec parity cases across catalogues 0 and 1, exhaustively checks every-length
+  truncation and every-byte bit-flip rejection in both Python and C, and tests
+  adversarial stream-framing parity across prime chunk sizes (`1, 5, 11, 29`).
+- **Rules & host wire-safety invariants (`tests/test_rules.py`):** Added 12
+  tests covering `host_action()` wire-safety invariants (catalogue mismatch,
+  stale host age, missing validity bit, `sector == 3`, `tier == 0` pivot,
+  side-sector speed cap), back-wall-behind-goal handling, blind-spot flank
+  blocking, and `register_motion=True` closed-loop behavior (confirming
+  fail-closed `REJECT_OUT_OF_DOMAIN` with 0 collisions / 0 false clears under
+  `latency_ticks=2` and 4/4 completion at `latency_ticks=0`).
+- **Failed check retained (`#47633865863` on `mcp-ci-test` @ `3c8621b`):**
+  QEMU failed `decode_decision_bad_magic` (CRC checked before magic in
+  `check_frame`), `test_seeded_python_c_state_and_decision_codec_parity` failed
+  on binary64 vs binary32 float equality before f32 quantization, and
+  `register_motion=True` under `latency_ticks=2` confirmed strict 8-column
+  fail-closed timeouts. All three were fixed in `9c75e93` / `00e7267`.
+- **Verification (`#47636439878` on `mcp-ci-test` @ `9c75e93`, identical diff
+  to `00e7267`):** All 4 triggered jobs passed — `Lint, C/Arm & Fast Core
+  Tests` (Ruff, `git diff --check`, **1,206 passed + 1 known QDQ xfail in
+  138.56 s**), `C Static Analysis & Cortex-M55 Build Audit` (30 objects, zero
+  dynamic stack), and `Cortex-M55 Linked Execution (QEMU mps3-an547)` (PASS at
+  `-O2` and `-Os`). Full `main` CI (including `tests/test_sim.py`) follows on
+  push.
+- **Evidence limits:** QEMU emulation, synthetic fuzzing, and simulation
+  diagnostics do not constitute physical STM32N6570-DK / VL53L8CX hardware
+  evidence, ST Edge AI Core NPU compilation, or Q0-Q4 qualification. All
+  qualification and admission flags remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

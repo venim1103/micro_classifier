@@ -215,12 +215,16 @@ jobs:
             read -r text data bss _ < <(arm-none-eabi-size "${elf}" | tail -n 1)
 
             echo "=== Executing ${elf} in QEMU mps3-an547 ==="
+            set +e
             out="$(timeout 30 qemu-system-arm \
               -M mps3-an547 -cpu cortex-m55 \
               -nographic -monitor none -serial none \
               -semihosting-config enable=on,target=native \
               -kernel "${elf}" 2>&1)"
+            rc=$?
+            set -e
             echo "${out}"
+            test "${rc}" -eq 0
             echo "${out}" | grep -q "ALL CHECKS PASSED"
             echo "| \`${opt}\` | ${text} | ${data} | ${bss} | PASS |" >> "$GITHUB_STEP_SUMMARY"
           done

@@ -677,3 +677,139 @@ def test_closed_loop_rules_complete_all_scenarios_without_collision(scene, seed)
     assert summary["heuristic_false_clear_vs_reference"] <= max_false_clear, (
         f"{scene} seed={seed}: false_clear={summary['heuristic_false_clear_vs_reference']}"
     )
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("catalogue_mismatch", (0.0, 0.0)),
+        ("stale_host_age", (0.0, 0.0)),
+        ("missing_validity_bit", (0.0, 0.0)),
+        ("sector_none", (0.0, 0.0)),
+        ("tier_zero_pivots", (0.0, 1.5)),
+        ("side_sector_speed_cap", (0.4, -1.5)),
+    ],
+)
+def test_host_action_enforces_wire_safety_invariants(case, expected):
+    from interface.protocol import (
+        QUESTIONS,
+        RULES_QUESTIONS,
+        Answer,
+        Decision,
+        State,
+        Status,
+        encode_decision,
+        encode_state,
+    )
+    from sim.rules import host_action
+
+    config = Config()
+    state = State(sequence=5, timestamp_us=250000, goal_m=(3.0, 0.0, 0.0))
+    choices = (0, 1, 3)
+    catalogue_version = 1
+    model_version = 0
+    question_map = RULES_QUESTIONS
+    if case == "catalogue_mismatch":
+        catalogue_version = 0
+        model_version = 1
+        question_map = QUESTIONS
+        choices = (0, 1, 3, 1)
+    elif case == "stale_host_age":
+        state = State(
+            sequence=5,
+            timestamp_us=250000,
+            ages_us=(200000, 0, 0, 0xFFFFFFFF, 0xFFFFFFFF),
+            goal_m=(3.0, 0.0, 0.0),
+        )
+    elif case == "missing_validity_bit":
+        state = State(
+            sequence=5,
+            timestamp_us=250000,
+            validity=3,
+            ages_us=(0, 0, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF),
+            goal_m=(0.0, 0.0, 0.0),
+        )
+    elif case == "sector_none":
+        choices = (0, 3, 3)
+    elif case == "tier_zero_pivots":
+        choices = (0, 0, 0)
+    elif case == "side_sector_speed_cap":
+        choices = (0, 2, 3)
+
+    answers = tuple(
+        Answer(
+            question,
+            tuple(float(index == choice) for index in range(len(options))),
+            choice,
+        )
+        for (question, (_, options)), choice in zip(
+            question_map.items(), choices, strict=True
+        )
+    )
+    decision = Decision(
+        sequence=5,
+        timestamp_us=250000,
+        status=Status.OK,
+        model_version=model_version,
+        catalogue_version=catalogue_version,
+        answers=answers,
+    )
+    action = host_action(encode_state(state), encode_decision(decision), config=config)
+    assert action[0] == pytest.approx(expected[0])
+    assert action[1] == pytest.approx(expected[1])
+
+
+def test_decide_ignores_back_wall_behind_close_goal():
+    from sim.rules import decide
+
+    config = Config(noise_std=0, dropout=0, latency_ticks=0)
+    observation, _ = RoverEnv(config).reset()
+    # Goal is 0.55 m straight ahead; wall is at 1.15 m (behind goal, inside 0.95+0.38 m lookahead).
+    observation["ego"] = np.array([0.4, 0.0, 0.55, 0.0], dtype=np.float32)
+    observation["goal_body_m"] = observation["ego"][2:].copy()
+    observation["tof_valid"][:4, :] = True
+    observation["tof_m"][:4, :] = 1.15
+    decision = decide(observation, config=config)
+    assert decision.status == 0
+    assert decision.answers[0].selected == 0
+    assert decision.answers[1].selected == 1
+    assert decision.answers[2].selected >= 1
+
+
+def test_blindspot_obstacle_prevents_turn_back_into_flank():
+    from sim.rules import decide
+
+    config = Config(noise_std=0, dropout=0, latency_ticks=0)
+    env = RoverEnv(config, make_scenario("obstacle", seed=20261020))
+    obs, _ = env.reset(seed=20261020)
+    # Approach obstacle and pivot left so obstacle exits the right (-22.5 deg) FOV edge.
+    for _ in range(30):
+        obs, *_ = env.step((0.4, 0.0))
+    for _ in range(6):
+        obs, *_ = env.step((0.0, config.max_turn_rate))
+    # Goal now lies to the right behind the obstacle flank; blind-spot fusion must block turning right.
+    decision = decide(obs, config=config)
+    assert decision.status == 0
+    assert decision.answers[1].selected != 2
+
+
+@pytest.mark.parametrize("scene", ["clear", "obstacle", "corridor", "slalom"])
+def test_register_motion_closed_loop_fails_closed_without_collision(scene):
+    from sim.rules import RuleSettings, _diagnostic_episode
+
+    # Under non-zero latency, forward motion shifts edge columns past +-fov/2 so
+    # strict 8-column support fails closed to REJECT_OUT_OF_DOMAIN with 0 collisions.
+    _, delayed = _diagnostic_episode(
+        scene, 20261020, Config(), RuleSettings(register_motion=True)
+    )
+    assert delayed["collision"] is False, f"{scene}: {delayed}"
+    assert delayed["heuristic_false_clear_vs_reference"] == 0
+    assert delayed["statuses"]["REJECT_OUT_OF_DOMAIN"] > 0
+
+    # At zero latency, register_motion completes every scene with 0 collisions/timeouts.
+    _, synced = _diagnostic_episode(
+        scene, 20261020, Config(latency_ticks=0), RuleSettings(register_motion=True)
+    )
+    assert synced["collision"] is False, f"{scene} (lat=0): {synced}"
+    assert synced["timeout"] is False, f"{scene} (lat=0): {synced}"
+    assert synced["success"] is True, f"{scene} (lat=0): {synced}"

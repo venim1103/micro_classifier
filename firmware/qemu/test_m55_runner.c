@@ -28,7 +28,7 @@ static void check(int condition, const char *name) {
     }
 }
 
-/* Golden vectors matching interface/golden_vectors.json */
+/* All five golden vectors matching interface/golden_vectors.json */
 static const uint8_t k_state_missing_health[92] = {
     0x4d, 0x43, 0x00, 0x01, 0x44, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
     0x2a, 0x00, 0x00, 0x00, 0x50, 0xc3, 0x00, 0x00, 0x07, 0x00, 0x01, 0x00,
@@ -38,6 +38,17 @@ static const uint8_t k_state_missing_health[92] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3e, 0x00, 0x00, 0x80, 0x40,
     0x00, 0x00, 0x80, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0xc7, 0xc9, 0xf6, 0x46,
+};
+
+static const uint8_t k_state_unknown[92] = {
+    0x4d, 0x43, 0x00, 0x01, 0x44, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x44, 0xe8, 0x5a, 0x54,
 };
 
 static const uint8_t k_decision_ok_synthetic[128] = {
@@ -54,6 +65,12 @@ static const uint8_t k_decision_ok_synthetic[128] = {
     0x00, 0x00, 0x00, 0x3e, 0x08, 0x81, 0x39, 0x0d,
 };
 
+static const uint8_t k_decision_stale[36] = {
+    0x4d, 0x43, 0x00, 0x02, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+    0x2a, 0x00, 0x00, 0x00, 0x50, 0xc3, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0c, 0xd1, 0xdd, 0x0d,
+};
+
 static const uint8_t k_decision_fault[36] = {
     0x4d, 0x43, 0x00, 0x02, 0x0c, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -62,17 +79,19 @@ static const uint8_t k_decision_fault[36] = {
 
 typedef struct {
     size_t count;
-    uint32_t last_sequence;
-    uint8_t last_kind;
+    uint32_t sequences[16];
+    uint8_t kinds[16];
 } stream_capture;
 
 static void on_packet(const mc_v0_packet *packet, void *context) {
     stream_capture *cap = (stream_capture *)context;
+    if (cap->count < 16u) {
+        cap->kinds[cap->count] = packet->kind;
+        cap->sequences[cap->count] = packet->kind == MC_V0_KIND_STATE
+                                         ? packet->body.state.sequence
+                                         : packet->body.decision.sequence;
+    }
     ++cap->count;
-    cap->last_kind = packet->kind;
-    cap->last_sequence = packet->kind == MC_V0_KIND_STATE
-                             ? packet->body.state.sequence
-                             : packet->body.decision.sequence;
 }
 
 static void test_codec_and_golden(void) {
@@ -80,22 +99,39 @@ static void test_codec_and_golden(void) {
     check(mc_v0_crc32(check_vec, sizeof(check_vec)) == UINT32_C(0xCBF43926),
           "crc32_check_value");
 
+    uint8_t encoded[MC_V0_MAX_FRAME_SIZE];
+    size_t written = 0;
+
+    /* Golden 1: state_missing_health */
     mc_v0_state state = {0};
     check(mc_v0_decode_state(k_state_missing_health, sizeof(k_state_missing_health), &state) ==
               MC_V0_DECODE_OK,
-          "decode_golden_state");
+          "decode_golden_state_missing_health");
     check(state.sequence == 42u && state.timestamp_us == 50000u &&
               state.velocity_m_s[0] == 0.5f && state.angular_velocity_rad_s[2] == 0.25f &&
               state.goal_m[0] == 4.0f && state.goal_m[1] == 1.0f,
           "golden_state_fields");
-
-    uint8_t encoded[MC_V0_MAX_FRAME_SIZE];
-    size_t written = 0;
     check(mc_v0_encode_state(&state, encoded, sizeof(encoded), &written) == MC_V0_ENCODE_OK &&
               written == sizeof(k_state_missing_health) &&
               memcmp(encoded, k_state_missing_health, written) == 0,
-          "encode_golden_state_exact");
+          "encode_golden_state_missing_health_exact");
 
+    /* Golden 2: state_unknown */
+    mc_v0_state unknown_state = {0};
+    check(mc_v0_decode_state(k_state_unknown, sizeof(k_state_unknown), &unknown_state) ==
+              MC_V0_DECODE_OK,
+          "decode_golden_state_unknown");
+    check(unknown_state.validity == 0u &&
+              unknown_state.ages_us[0] == MC_V0_UNKNOWN_AGE_US &&
+              unknown_state.ages_us[4] == MC_V0_UNKNOWN_AGE_US,
+          "golden_state_unknown_fields");
+    check(mc_v0_encode_state(&unknown_state, encoded, sizeof(encoded), &written) ==
+                  MC_V0_ENCODE_OK &&
+              written == sizeof(k_state_unknown) &&
+              memcmp(encoded, k_state_unknown, written) == 0,
+          "encode_golden_state_unknown_exact");
+
+    /* Golden 3: decision_ok_synthetic */
     mc_v0_decision decision = {0};
     check(mc_v0_decode_decision(k_decision_ok_synthetic, sizeof(k_decision_ok_synthetic),
                                 &decision) == MC_V0_DECODE_OK,
@@ -105,6 +141,28 @@ static void test_codec_and_golden(void) {
               written == sizeof(k_decision_ok_synthetic) &&
               memcmp(encoded, k_decision_ok_synthetic, written) == 0,
           "encode_golden_decision_cat0_exact");
+
+    /* Golden 4 & 5: decision_stale and decision_fault */
+    mc_v0_decision stale = {0};
+    check(mc_v0_decode_decision(k_decision_stale, sizeof(k_decision_stale), &stale) ==
+                  MC_V0_DECODE_OK &&
+              stale.status == MC_V0_STATUS_REJECT_STALE_INPUT && stale.sequence == 42u &&
+              stale.answer_mask == 0u,
+          "decode_golden_decision_stale");
+    check(mc_v0_encode_decision(&stale, encoded, sizeof(encoded), &written) == MC_V0_ENCODE_OK &&
+              written == sizeof(k_decision_stale) &&
+              memcmp(encoded, k_decision_stale, written) == 0,
+          "encode_golden_decision_stale_exact");
+
+    mc_v0_decision fault = {0};
+    check(mc_v0_decode_decision(k_decision_fault, sizeof(k_decision_fault), &fault) ==
+                  MC_V0_DECODE_OK &&
+              fault.status == MC_V0_STATUS_FAULT && fault.answer_mask == 0u,
+          "decode_golden_decision_fault");
+    check(mc_v0_encode_decision(&fault, encoded, sizeof(encoded), &written) == MC_V0_ENCODE_OK &&
+              written == sizeof(k_decision_fault) &&
+              memcmp(encoded, k_decision_fault, written) == 0,
+          "encode_golden_decision_fault_exact");
 
     /* Active catalogue 1 (3-question rules, model_version 0, 100 bytes) */
     mc_v0_decision rules = {0};
@@ -118,8 +176,7 @@ static void test_codec_and_golden(void) {
     rules.answers[0] = decision.answers[0];
     rules.answers[1] = decision.answers[1];
     rules.answers[2] = decision.answers[2];
-    check(mc_v0_encode_decision(&rules, encoded, sizeof(encoded), &written) ==
-                  MC_V0_ENCODE_OK &&
+    check(mc_v0_encode_decision(&rules, encoded, sizeof(encoded), &written) == MC_V0_ENCODE_OK &&
               written == 100u,
           "encode_rules_cat1_100b");
     mc_v0_decision decoded_rules = {0};
@@ -127,29 +184,146 @@ static void test_codec_and_golden(void) {
               decoded_rules.catalogue_version == MC_V0_RULES_CATALOGUE_VERSION &&
               decoded_rules.answer_mask == MC_V0_RULES_ANSWER_MASK,
           "decode_rules_cat1_100b");
+}
 
-    /* Stream recovery across noise, corruption and 1-byte feeding */
+static void test_codec_negative_and_boundaries(void) {
+    mc_v0_state state = {0};
+    mc_v0_decision decision = {0};
+    uint8_t buf[MC_V0_MAX_FRAME_SIZE];
+    size_t written = 0;
+
+    /* NULL arguments and short capacities */
+    check(mc_v0_validate_state(NULL) == MC_V0_ERROR_ARGUMENT, "validate_state_null");
+    check(mc_v0_decode_state(NULL, 92u, &state) == MC_V0_ERROR_ARGUMENT, "decode_state_null");
+    check(mc_v0_decode_decision(NULL, 36u, &decision) == MC_V0_ERROR_ARGUMENT,
+          "decode_decision_null");
+    check(mc_v0_decode_state(k_state_missing_health, sizeof(k_state_missing_health), &state) ==
+              MC_V0_DECODE_OK,
+          "seed_valid_state_for_neg");
+    check(mc_v0_encode_state(&state, buf, MC_V0_STATE_FRAME_SIZE - 1u, &written) ==
+              MC_V0_ERROR_LENGTH,
+          "encode_state_short_capacity");
+
+    /* Truncation, CRC corruption, bad magic (with valid CRC), wrong kind */
+    check(mc_v0_decode_state(k_state_missing_health, sizeof(k_state_missing_health) - 1u,
+                             &state) == MC_V0_ERROR_LENGTH,
+          "decode_state_truncated");
+    uint8_t bad_crc[sizeof(k_state_missing_health)];
+    memcpy(bad_crc, k_state_missing_health, sizeof(bad_crc));
+    bad_crc[sizeof(bad_crc) - 1u] ^= 0x80u;
+    check(mc_v0_decode_state(bad_crc, sizeof(bad_crc), &state) == MC_V0_ERROR_CRC,
+          "decode_state_bad_crc");
+
+    uint8_t bad_magic[sizeof(k_decision_fault)];
+    memcpy(bad_magic, k_decision_fault, sizeof(bad_magic));
+    bad_magic[0] = 'X';
+    uint32_t bad_magic_crc = mc_v0_crc32(bad_magic, sizeof(bad_magic) - MC_V0_CRC_SIZE);
+    bad_magic[sizeof(bad_magic) - 4u] = (uint8_t)(bad_magic_crc & 0xFFu);
+    bad_magic[sizeof(bad_magic) - 3u] = (uint8_t)((bad_magic_crc >> 8) & 0xFFu);
+    bad_magic[sizeof(bad_magic) - 2u] = (uint8_t)((bad_magic_crc >> 16) & 0xFFu);
+    bad_magic[sizeof(bad_magic) - 1u] = (uint8_t)((bad_magic_crc >> 24) & 0xFFu);
+    check(mc_v0_decode_decision(bad_magic, sizeof(bad_magic), &decision) == MC_V0_ERROR_HEADER,
+          "decode_decision_bad_magic");
+    check(mc_v0_decode_decision(k_state_missing_health, sizeof(k_state_missing_health),
+                                &decision) == MC_V0_ERROR_HEADER,
+          "decode_state_as_decision_rejected");
+
+    /* State domain rejections: NaN, battery > 1.0, unknown bit in validity, invalid age */
+    mc_v0_state bad_state = state;
+    bad_state.velocity_m_s[0] = NAN;
+    check(mc_v0_encode_state(&bad_state, buf, sizeof(buf), &written) == MC_V0_ERROR_STATE,
+          "encode_state_nan_velocity");
+
+    bad_state = state;
+    bad_state.validity |= MC_V0_VALID_BATTERY;
+    bad_state.ages_us[3] = 0u;
+    bad_state.battery_fraction = 1.01f;
+    check(mc_v0_validate_state(&bad_state) == MC_V0_ERROR_STATE, "validate_state_battery_gt1");
+
+    bad_state = state;
+    bad_state.validity |= 0x0020u;
+    check(mc_v0_validate_state(&bad_state) == MC_V0_ERROR_STATE, "validate_state_reserved_bit");
+
+    bad_state = state;
+    bad_state.ages_us[0] = MC_V0_UNKNOWN_AGE_US;
+    check(mc_v0_validate_state(&bad_state) == MC_V0_ERROR_STATE, "validate_state_valid_unknown_age");
+
+    /* Decision domain rejections: NaN prob, unnormalized probs, bad rules mask */
+    check(mc_v0_decode_decision(k_decision_ok_synthetic, sizeof(k_decision_ok_synthetic),
+                                &decision) == MC_V0_DECODE_OK,
+          "seed_valid_decision_for_neg");
+    mc_v0_decision bad_dec = decision;
+    bad_dec.answers[1].probabilities[0] = NAN;
+    check(mc_v0_encode_decision(&bad_dec, buf, sizeof(buf), &written) == MC_V0_ERROR_DECISION,
+          "encode_decision_nan_prob");
+
+    bad_dec = decision;
+    bad_dec.answers[0].probabilities[0] = 0.9f;
+    bad_dec.answers[0].probabilities[1] = 0.9f;
+    check(mc_v0_encode_decision(&bad_dec, buf, sizeof(buf), &written) == MC_V0_ERROR_DECISION,
+          "encode_decision_unnormalized_prob");
+
+    bad_dec = decision;
+    bad_dec.catalogue_version = MC_V0_RULES_CATALOGUE_VERSION;
+    bad_dec.model_version = MC_V0_RULES_MODEL_VERSION;
+    bad_dec.answer_mask = 15u; /* catalogue 1 forbids question 4 */
+    check(mc_v0_encode_decision(&bad_dec, buf, sizeof(buf), &written) == MC_V0_ERROR_DECISION,
+          "encode_decision_cat1_forbids_q4");
+
+    /* Confidence helper null / bad option check */
+    double conf = 0.0;
+    check(mc_v0_answer_confidence(NULL, &conf) == MC_V0_ERROR_ARGUMENT, "confidence_null");
+    mc_v0_answer bad_ans = decision.answers[1];
+    bad_ans.selected = bad_ans.option_count;
+    check(mc_v0_answer_confidence(&bad_ans, &conf) == MC_V0_ERROR_DECISION,
+          "confidence_selected_oob");
+}
+
+static void feed_in_chunks(mc_v0_stream *stream, const uint8_t *data, size_t len, size_t step,
+                           stream_capture *cap) {
+    size_t offset = 0u;
+    while (offset < len) {
+        size_t chunk = (len - offset) < step ? (len - offset) : step;
+        check(mc_v0_stream_feed(stream, data + offset, chunk, on_packet, cap) == MC_V0_DECODE_OK,
+              "stream_chunk_feed");
+        offset += chunk;
+    }
+}
+
+static void test_stream_stress(void) {
     mc_v0_stream stream;
-    stream_capture cap = {0};
+    stream_capture cap;
+    memset(&cap, 0, sizeof(cap));
     mc_v0_stream_init(&stream);
+
+    /* False sync headers + corrupted frame + all 5 golden frames in prime chunk sizes */
+    const uint8_t false_sync[24] = {
+        0x00, 0xFF, 'M', 'C', 0x00, 0x01, 0xFF, 0x00, 0x00, 0x00, 'M', 'X',
+        'M',  'C',  0x99, 0x02, 0x0c, 0x00, 0x00, 0x00, 0xAA, 0xBB, 'M', 'C',
+    };
     uint8_t broken[sizeof(k_decision_fault)];
     memcpy(broken, k_decision_fault, sizeof(broken));
-    broken[sizeof(broken) - 1] ^= 0x01u;
-    const uint8_t noise[5] = {0x00, 0xFF, 'M', 'X', 'M'};
-    check(mc_v0_stream_feed(&stream, noise, sizeof(noise), on_packet, &cap) == MC_V0_DECODE_OK,
-          "stream_noise");
-    check(mc_v0_stream_feed(&stream, broken, sizeof(broken), on_packet, &cap) ==
-              MC_V0_DECODE_OK,
-          "stream_corrupted");
-    for (size_t i = 0; i < sizeof(k_state_missing_health); ++i) {
-        check(mc_v0_stream_feed(&stream, &k_state_missing_health[i], 1u, on_packet, &cap) ==
-                  MC_V0_DECODE_OK,
-              "stream_byte_feed");
-    }
+    broken[sizeof(broken) - 1u] ^= 0x01u;
+
+    feed_in_chunks(&stream, false_sync, sizeof(false_sync), 3u, &cap);
+    feed_in_chunks(&stream, broken, sizeof(broken), 5u, &cap);
+    feed_in_chunks(&stream, k_state_missing_health, sizeof(k_state_missing_health), 1u, &cap);
+    feed_in_chunks(&stream, false_sync, 7u, 7u, &cap);
+    feed_in_chunks(&stream, k_state_unknown, sizeof(k_state_unknown), 13u, &cap);
+    feed_in_chunks(&stream, k_decision_ok_synthetic, sizeof(k_decision_ok_synthetic), 7u, &cap);
+    feed_in_chunks(&stream, broken, sizeof(broken), 11u, &cap);
+    feed_in_chunks(&stream, k_decision_stale, sizeof(k_decision_stale), 3u, &cap);
+    feed_in_chunks(&stream, k_decision_fault, sizeof(k_decision_fault), 1u, &cap);
     check(mc_v0_stream_flush(&stream, on_packet, &cap) == MC_V0_DECODE_OK, "stream_flush");
-    check(cap.count == 1u && cap.last_kind == MC_V0_KIND_STATE && cap.last_sequence == 42u &&
-              stream.rejected_frames >= 1u && stream.used == 0u,
-          "stream_recovered_state");
+
+    check(cap.count == 5u && stream.used == 0u && stream.rejected_frames >= 3u,
+          "stream_stress_count_and_rejected");
+    check(cap.kinds[0] == MC_V0_KIND_STATE && cap.sequences[0] == 42u &&
+              cap.kinds[1] == MC_V0_KIND_STATE && cap.sequences[1] == 0u &&
+              cap.kinds[2] == MC_V0_KIND_DECISION && cap.sequences[2] == 42u &&
+              cap.kinds[3] == MC_V0_KIND_DECISION && cap.sequences[3] == 42u &&
+              cap.kinds[4] == MC_V0_KIND_DECISION && cap.sequences[4] == 0u,
+          "stream_stress_exact_order");
 }
 
 static void test_history(void) {
@@ -161,23 +335,34 @@ static void test_history(void) {
     check(mc_v0_decode_state(k_state_missing_health, sizeof(k_state_missing_health), &s) ==
               MC_V0_DECODE_OK,
           "history_seed_state");
-    for (uint32_t tick = 0; tick < 10u; ++tick) {
+    for (uint32_t tick = 0; tick < 20u; ++tick) {
         s.sequence = tick;
-        if (tick == 5u) {
+        if (tick == 15u) {
             check(mc_v0_state_history_gap(&hist) == MC_V0_HISTORY_OK, "history_gap");
         } else {
             check(mc_v0_state_history_push(&hist, &s) == MC_V0_HISTORY_OK, "history_push");
         }
     }
+    /* Invalid push must be rejected without mutating ring state */
+    mc_v0_state bad = s;
+    bad.velocity_m_s[0] = INFINITY;
+    check(mc_v0_state_history_push(&hist, &bad) == MC_V0_ERROR_STATE, "history_reject_inf");
+
     check(mc_v0_state_history_snapshot(&hist, &win) == MC_V0_HISTORY_OK, "history_snapshot");
-    /* Ticks 2..9 retained; tick 5 is slot index 3 -> missing */
+    /* Ticks 12..19 retained; tick 15 is slot index 3 -> missing */
     check(win.valid_mask == (uint8_t)(0xFFu & ~(1u << 3u)), "history_valid_mask");
-    check(win.samples[0].sequence == 2u && win.samples[7].sequence == 9u,
+    check(win.samples[0].sequence == 12u && win.samples[7].sequence == 19u,
           "history_order_oldest_to_newest");
+
+    /* Corrupted next index guard */
+    hist.next = (uint8_t)MC_V0_STATE_HISTORY_TICKS;
+    check(mc_v0_state_history_snapshot(&hist, &win) == MC_V0_ERROR_ARGUMENT,
+          "history_reject_bad_next");
+    check(mc_v0_state_history_gap(&hist) == MC_V0_ERROR_ARGUMENT, "history_gap_bad_next");
 }
 
 static void test_math_heads_and_assembly(void) {
-    /* Extreme logits must stay finite and normalized */
+    /* Extreme, subnormal, and non-finite logits */
     float probs[5] = {0};
     check(mc_v0_sigmoid(FLT_MAX, probs, 2u) == MC_V0_MATH_OK && probs[0] == 0.0f &&
               probs[1] == 1.0f,
@@ -185,7 +370,12 @@ static void test_math_heads_and_assembly(void) {
     check(mc_v0_sigmoid(-FLT_MAX, probs, 2u) == MC_V0_MATH_OK && probs[0] == 1.0f &&
               probs[1] == 0.0f,
           "sigmoid_neg_flt_max");
+    check(mc_v0_sigmoid(FLT_TRUE_MIN, probs, 2u) == MC_V0_MATH_OK &&
+              fabs((double)probs[0] - 0.5) <= 1e-6 && fabs((double)probs[1] - 0.5) <= 1e-6,
+          "sigmoid_subnormal");
     check(mc_v0_sigmoid(NAN, probs, 2u) == MC_V0_ERROR_DECISION, "sigmoid_reject_nan");
+    check(mc_v0_sigmoid(INFINITY, probs, 2u) == MC_V0_ERROR_DECISION, "sigmoid_reject_inf");
+    check(mc_v0_sigmoid(0.0f, probs, 1u) == MC_V0_ERROR_LENGTH, "sigmoid_short_cap");
 
     const float logits[4] = {FLT_MAX, -FLT_MAX, 0.0f, FLT_MAX};
     check(mc_v0_softmax(logits, 4u, probs, 4u) == MC_V0_MATH_OK, "softmax_extreme");
@@ -193,16 +383,57 @@ static void test_math_heads_and_assembly(void) {
     check(fabs(sum - 1.0) <= 1e-6 && fabs((double)probs[0] - 0.5) <= 1e-6 &&
               fabs((double)probs[3] - 0.5) <= 1e-6,
           "softmax_extreme_values");
+    check(mc_v0_softmax(logits, 3u, probs, 4u) == MC_V0_ERROR_ARGUMENT, "softmax_invalid_count");
+    check(mc_v0_softmax(logits, 4u, probs, 3u) == MC_V0_ERROR_LENGTH, "softmax_short_cap");
+    const float bad_logits[2] = {0.0f, -INFINITY};
+    check(mc_v0_softmax(bad_logits, 2u, probs, 2u) == MC_V0_ERROR_DECISION,
+          "softmax_reject_neg_inf");
 
     /* Shewchuk exact partial-sum cancellation check in mc_v0_dense_head */
     const float cancel_features[3] = {1.0e8f, 1.0f, -1.0e8f};
     const float cancel_weights[3] = {1.0f, 1.0f, 1.0f};
     const float cancel_bias[1] = {0.0f};
-    float out_logit[1] = {0.0f};
+    float out_logit[5] = {0.0f};
     check(mc_v0_dense_head(cancel_features, 3u, cancel_weights, 3u, cancel_bias, 1u, 1u,
                            out_logit, 1u) == MC_V0_HEAD_OK &&
               out_logit[0] == 1.0f,
           "dense_head_exact_cancellation");
+
+    /* Full max-dimension dense head (256 features x 5 outputs) exercising max M55 stack */
+    static float max_features[MC_V0_HEAD_MAX_FEATURES];
+    static float max_weights[MC_V0_HEAD_MAX_FEATURES * MC_V0_HEAD_MAX_OUTPUTS];
+    const float max_biases[MC_V0_HEAD_MAX_OUTPUTS] = {0.5f, -0.5f, 1.0f, -1.0f, 0.25f};
+    for (size_t c = 0; c < MC_V0_HEAD_MAX_FEATURES; ++c) {
+        max_features[c] = (c % 2u == 0u) ? 1.0f : -1.0f;
+    }
+    for (size_t r = 0; r < MC_V0_HEAD_MAX_OUTPUTS; ++r) {
+        for (size_t c = 0; c < MC_V0_HEAD_MAX_FEATURES; ++c) {
+            max_weights[r * MC_V0_HEAD_MAX_FEATURES + c] =
+                (c == 0u) ? (float)(r + 1u) : 0.5f;
+        }
+    }
+    check(mc_v0_dense_head(max_features, MC_V0_HEAD_MAX_FEATURES, max_weights,
+                           MC_V0_HEAD_MAX_FEATURES * MC_V0_HEAD_MAX_OUTPUTS, max_biases,
+                           MC_V0_HEAD_MAX_OUTPUTS, MC_V0_HEAD_MAX_OUTPUTS, out_logit,
+                           MC_V0_HEAD_MAX_OUTPUTS) == MC_V0_HEAD_OK,
+          "dense_head_max_256x5_ok");
+    /* Column 0 contributes (r+1), columns 1..255 have 127 (+1)*0.5 and 128 (-1)*0.5 -> -0.5 */
+    for (size_t r = 0; r < MC_V0_HEAD_MAX_OUTPUTS; ++r) {
+        float expected = (float)(r + 1u) - 0.5f + max_biases[r];
+        check(fabs((double)out_logit[r] - (double)expected) <= 1e-5,
+              "dense_head_max_256x5_values");
+    }
+
+    /* Dense head overflow & bounds checks */
+    const float huge_f[1] = {FLT_MAX};
+    const float huge_w[1] = {2.0f};
+    check(mc_v0_dense_head(huge_f, 1u, huge_w, 1u, cancel_bias, 1u, 1u, out_logit, 1u) ==
+              MC_V0_ERROR_DECISION,
+          "dense_head_reject_overflow");
+    check(mc_v0_dense_head(max_features, MC_V0_HEAD_MAX_FEATURES + 1u, max_weights,
+                           MC_V0_HEAD_MAX_FEATURES * MC_V0_HEAD_MAX_OUTPUTS, max_biases, 5u, 1u,
+                           out_logit, 1u) == MC_V0_ERROR_ARGUMENT,
+          "dense_head_reject_too_many_features");
 
     /* Full 4-head decision assembly on Cortex-M55 */
     static const uint8_t types[4] = {
@@ -253,11 +484,30 @@ static void test_math_heads_and_assembly(void) {
     check(mc_v0_encode_decision(&assembled, wire, sizeof(wire), &written) == MC_V0_ENCODE_OK &&
               written == MC_V0_MAX_FRAME_SIZE,
           "assemble_decision_reencode_128b");
+
+    /* Assembly negative checks must fail without mutating output */
+    mc_v0_decision sentinel = assembled;
+    check(mc_v0_assemble_decision(&meta, inputs, 3u, &sentinel) == MC_V0_ERROR_ARGUMENT &&
+              memcmp(&sentinel, &assembled, sizeof(sentinel)) == 0,
+          "assemble_reject_wrong_count");
+    mc_v0_decision bad_meta = meta;
+    bad_meta.answer_mask = 7u;
+    check(mc_v0_assemble_decision(&bad_meta, inputs, 4u, &sentinel) == MC_V0_ERROR_DECISION &&
+              memcmp(&sentinel, &assembled, sizeof(sentinel)) == 0,
+          "assemble_reject_wrong_mask");
+    const float nan_f[2] = {NAN, 0.0f};
+    mc_v0_head_input bad_inputs[4] = {inputs[0], inputs[1], inputs[2], inputs[3]};
+    bad_inputs[2].features = nan_f;
+    check(mc_v0_assemble_decision(&meta, bad_inputs, 4u, &sentinel) == MC_V0_ERROR_DECISION &&
+              memcmp(&sentinel, &assembled, sizeof(sentinel)) == 0,
+          "assemble_reject_nan_feature");
 }
 
 int main(void) {
     qemu_puts("[QEMU-M55] Starting Cortex-M55 hard-float reference suite...\n");
     test_codec_and_golden();
+    test_codec_negative_and_boundaries();
+    test_stream_stress();
     test_history();
     test_math_heads_and_assembly();
     if (g_failures == 0) {

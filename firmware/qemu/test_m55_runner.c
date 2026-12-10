@@ -655,6 +655,69 @@ static void test_rules_engine(void) {
           "rules_reject_nan_ego");
     check(mc_v0_rules_decide(NULL, &cfg, &set, &dec) == MC_V0_ERROR_ARGUMENT,
           "rules_reject_null_input");
+
+    /* 6. Noise-aware floor band: noisy floor perturbation accepted, true cliff rejected */
+    mc_v0_rules_config noisy_cfg = cfg;
+    noisy_cfg.noise_std = 0.06;
+    noisy_cfg.latency_ticks = 0u;
+    fill_floor_frame(&in, &noisy_cfg);
+    /* Row 7 floor_r ~= 0.392 m; +0.16 m perturbation gives height ~= -0.061 m
+     * (below fixed 0.03 m, but within 4.5 * 0.06 * 0.3827 ~= 0.103 m band).
+     */
+    in.tof_m[7u * 8u + 3u] += 0.16f;
+    in.tof_m[7u * 8u + 4u] -= 0.16f;
+    check(mc_v0_rules_decide(&in, &noisy_cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_OK &&
+              dec.answers[0].selected == MC_V0_PATH_BLOCKED_FALSE &&
+              dec.answers[1].selected == MC_V0_CLEAR_SECTOR_CENTRE,
+          "rules_noisy_floor_band_tolerated");
+    /* True cliff drop-off (1.0 m -> height ~= -0.233 m) must still reject OOD */
+    in.tof_m[7u * 8u + 0u] = 1.0f;
+    check(mc_v0_rules_decide(&in, &noisy_cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_REJECT_OUT_OF_DOMAIN && dec.answer_mask == 0u,
+          "rules_noisy_true_cliff_rejected");
+
+    /* 7. Delayed-odometry blind-spot projection blocks turning back into rotated flank */
+    mc_v0_rules_config lag_cfg = cfg;
+    lag_cfg.noise_std = 0.0;
+    lag_cfg.latency_ticks = 2u;
+    lag_cfg.odometry_latency_ticks = 2u;
+    fill_floor_frame(&in, &lag_cfg);
+    in.tick = 10u;
+    in.time_s = 0.50;
+    in.tof_sample_tick = 8u;
+    in.tof_age_s = 0.10;
+    in.ego_sample_tick = 8u;
+    in.ego_age_s = 0.10;
+    /* Goal lies to the right; rover pivoted left over earlier ticks then stopped turning */
+    in.ego[0] = 0.0f;
+    in.ego[1] = 0.0f;
+    in.ego[2] = 2.0f;
+    in.ego[3] = -2.0f;
+    in.goal_body_m[0] = 2.0f;
+    in.goal_body_m[1] = -2.0f;
+    in.has_history = 1u;
+    in.history_count = 8u;
+    const float pivot_ego[4] = {0.0f, 1.5f, 2.0f, -2.0f};
+    for (size_t s = 0u; s < 8u; ++s) {
+        in.history_valid[s] = 1u;
+        memcpy(in.history_ego[s], (s < 7u) ? pivot_ego : in.ego, sizeof(in.ego));
+        memcpy(in.history_tof_m[s], in.tof_m, sizeof(in.tof_m));
+        memcpy(in.history_tof_valid[s], in.tof_valid, sizeof(in.tof_valid));
+    }
+    /* Earlier ToF frame at slot 3 (captured at slot 1) saw close obstacle on right edge */
+    in.history_tof_valid[3][3u * 8u + 7u] = 1u;
+    in.history_tof_m[3][3u * 8u + 7u] = 0.35f;
+    check(mc_v0_rules_decide(&in, &lag_cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_OK &&
+              dec.answers[1].selected != MC_V0_CLEAR_SECTOR_RIGHT,
+          "rules_delayed_odom_blindspot_blocks_flank_turn");
+    /* Without history on the identical frame, RIGHT would be chosen toward the goal */
+    in.has_history = 0u;
+    check(mc_v0_rules_decide(&in, &lag_cfg, &set, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_OK &&
+              dec.answers[1].selected == MC_V0_CLEAR_SECTOR_RIGHT,
+          "rules_delayed_odom_without_history_turns_right");
 }
 
 static void encode_rules_selection(uint32_t seq, uint32_t ts_us,

@@ -813,3 +813,40 @@ def test_register_motion_closed_loop_fails_closed_without_collision(scene):
     assert synced["collision"] is False, f"{scene} (lat=0): {synced}"
     assert synced["timeout"] is False, f"{scene} (lat=0): {synced}"
     assert synced["success"] is True, f"{scene} (lat=0): {synced}"
+
+
+def test_elevated_noise_floor_band_tolerates_floor_jitter_and_rejects_cliff():
+    from sim.rules import decide
+
+    config = Config(noise_std=0.06, dropout=0, latency_ticks=0)
+    obs, _ = RoverEnv(Config(noise_std=0, dropout=0, latency_ticks=0)).reset()
+    # Perturb bottom-row floor cells by +/-0.16 m (~2.7 sigma): height shifts by +/-0.061 m
+    # (exceeding fixed 0.03 m, within 4.5 * 0.06 * |r_z| ~= 0.103 m).
+    obs["tof_m"][7, 3] += 0.16
+    obs["tof_m"][7, 4] -= 0.16
+    decision = decide(obs, config=config)
+    assert decision.status == 0
+    assert decision.answers[0].selected == 0
+    assert decision.answers[1].selected == 1
+
+    # True cliff (1.0 m range on row 7 -> height ~= -0.233 m) still rejects OOD.
+    obs["tof_m"][7, 0] = 1.0
+    rejected = decide(obs, config=config)
+    assert rejected.status == 3 and not rejected.answers
+
+
+def test_delayed_odometry_retains_blindspot_flank_protection():
+    from sim.rules import decide
+
+    config = Config(
+        noise_std=0, dropout=0, latency_ticks=2, odometry_latency_ticks=2
+    )
+    env = RoverEnv(config, make_scenario("obstacle", seed=20261020))
+    obs, _ = env.reset(seed=20261020)
+    for _ in range(32):
+        obs, *_ = env.step((0.4, 0.0))
+    for _ in range(6):
+        obs, *_ = env.step((0.0, config.max_turn_rate))
+    decision = decide(obs, config=config)
+    assert decision.status == 0
+    assert decision.answers[1].selected != 2

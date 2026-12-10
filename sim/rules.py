@@ -134,12 +134,27 @@ def _registered_points(observation, config, rays, supported, obstacles):
     return current[obstacles], clearances
 
 
-def _historical_blindspot_points(observation, config, rays, settings):
+def _floor_band(rays, config, settings):
+    noise_band = np.minimum(
+        0.9 * config.tof_mount_height,
+        4.5 * config.noise_std * np.abs(rays[..., 2]),
+    )
+    return np.maximum(settings.floor_band_m, noise_band)
+
+
+def _historical_blindspot_points(
+    observation, config, rays, settings, floor_band=None
+):
     """Project valid historical obstacle points that rotated outside the current FOV."""
-    if config.odometry_latency_ticks or observation.get(
-        "ego_sample_tick", observation["tick"]
-    ) != observation["tick"]:
+    if floor_band is None:
+        floor_band = _floor_band(rays, config, settings)
+    ego_sample_tick = observation.get("ego_sample_tick", observation["tick"])
+    if (
+        type(ego_sample_tick) is not int
+        or not 0 <= ego_sample_tick <= observation["tick"]
+    ):
         return np.empty((0, 2), dtype=np.float64)
+    ego_lag_ticks = observation["tick"] - ego_sample_tick
     if not all(
         key in observation
         for key in ("history_ego", "history_tof_m", "history_tof_valid", "history_valid")
@@ -190,7 +205,8 @@ def _historical_blindspot_points(observation, config, rays, settings):
     for start in range(first_valid, ref_slot + 1):
         pos, yaw = np.zeros(2), 0.0
         for step_index in range(start + 1, ref_slot + 1):
-            sample = history_ego[step_index]
+            ego_slot = min(n - 1, step_index + ego_lag_ticks)
+            sample = history_ego[ego_slot]
             pos, yaw = integrate(pos, yaw, float(sample[0]), float(sample[1]), config.dt)
         rel_pos[start] = pos
         rel_yaw[start] = yaw
@@ -213,7 +229,7 @@ def _historical_blindspot_points(observation, config, rays, settings):
         if not supported_k.any():
             continue
         heights_k = config.tof_mount_height + ranges_k * rays[..., 2]
-        obstacles_k = supported_k & (heights_k > settings.floor_band_m)
+        obstacles_k = supported_k & (heights_k > floor_band)
         if not obstacles_k.any():
             continue
         pos = rel_pos[capture_slot]
@@ -345,14 +361,15 @@ def decide(observation, *, config=None, settings=None):
     ):
         return replace(rejected, status=Status.REJECT_STALE_INPUT)
     rays = tof_directions(0, config)
+    floor_band = _floor_band(rays, config, settings)
     heights = config.tof_mount_height + ranges * rays[..., 2]
     supported = valid & (ranges > 0) & (ranges < config.max_range)
     if (
         not supported.any(axis=0).all()
-        or (supported & (heights < -settings.floor_band_m)).any()
+        or (supported & (heights < -floor_band)).any()
     ):
         return rejected
-    obstacles = supported & (heights > settings.floor_band_m)
+    obstacles = supported & (heights > floor_band)
     points_xy = ranges[..., None] * rays[..., :2]
     horizontal = ranges * np.linalg.norm(rays[..., :2], axis=-1)
     columns = np.min(np.where(obstacles, horizontal, config.max_range), axis=0)
@@ -364,7 +381,9 @@ def decide(observation, *, config=None, settings=None):
             )
         except (TypeError, ValueError, KeyError, OverflowError):
             return rejected
-    blindspot_points = _historical_blindspot_points(observation, config, rays, settings)
+    blindspot_points = _historical_blindspot_points(
+        observation, config, rays, settings, floor_band
+    )
     all_obstacle_points = (
         np.concatenate((obstacle_points, blindspot_points), axis=0)
         if blindspot_points.size

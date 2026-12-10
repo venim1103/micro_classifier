@@ -309,18 +309,25 @@ static int compute_registered_motion(const mc_v0_rules_input *input,
     return 1;
 }
 
+static double ray_floor_band(double ray_z,
+                             const mc_v0_rules_config *config,
+                             const mc_v0_rules_settings *settings) {
+    double noise_band = fmin(0.9 * config->tof_mount_height,
+                             4.5 * config->noise_std * fabs(ray_z));
+    return fmax(settings->floor_band_m, noise_band);
+}
+
 static void init_blindspot_history(const mc_v0_rules_input *input,
                                    const mc_v0_rules_config *config,
                                    const mc_v0_rules_settings *settings,
                                    const ray_lut *lut,
                                    obstacle_ctx *ctx) {
     uint32_t n = config->history_ticks;
-    if (config->odometry_latency_ticks != 0u ||
-        input->ego_sample_tick != input->tick ||
-        !input->has_history ||
-        input->history_count != n) {
+    if (!input->has_history || input->history_count != n ||
+        input->ego_sample_tick > input->tick) {
         return;
     }
+    uint32_t ego_lag_ticks = input->tick - input->ego_sample_tick;
     for (uint32_t slot = 0; slot < n; ++slot) {
         if (input->history_valid[slot] > 1u) {
             return;
@@ -392,9 +399,11 @@ static void init_blindspot_history(const mc_v0_rules_input *input,
         double y = 0.0;
         double yaw = 0.0;
         for (uint32_t s = start + 1u; s <= ref_slot; ++s) {
+            uint32_t ego_slot =
+                (ego_lag_ticks >= (n - 1u) - s) ? (n - 1u) : (s + ego_lag_ticks);
             integrate_pose(&x, &y, &yaw,
-                           (double)input->history_ego[s][0],
-                           (double)input->history_ego[s][1],
+                           (double)input->history_ego[ego_slot][0],
+                           (double)input->history_ego[ego_slot][1],
                            config->dt);
         }
         ctx->rel_x[start] = x;
@@ -447,7 +456,7 @@ static void init_blindspot_history(const mc_v0_rules_input *input,
                 double drz = 0.0;
                 ray_direction(lut, row, col, &drx, &dry, &drz);
                 double height = config->tof_mount_height + rng * drz;
-                if (height <= settings->floor_band_m) {
+                if (height <= ray_floor_band(drz, config, settings)) {
                     continue;
                 }
                 double dx = rng * drx - rx0;
@@ -790,11 +799,12 @@ mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
             double drz = 0.0;
             ray_direction(&lut, row, col, &drx, &dry, &drz);
             double height = config->tof_mount_height + rng * drz;
-            if (height < -settings->floor_band_m) {
+            double floor_band = ray_floor_band(drz, config, settings);
+            if (height < -floor_band) {
                 init_rejected_decision(output, seq, ts_us, MC_V0_STATUS_REJECT_OUT_OF_DOMAIN);
                 return MC_V0_RULES_OK;
             }
-            if (height > settings->floor_band_m) {
+            if (height > floor_band) {
                 ctx.current_obs_mask |= (UINT64_C(1) << cell);
                 double horiz = rng * hypot(drx, dry);
                 if (horiz < columns[col]) {

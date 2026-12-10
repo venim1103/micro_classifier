@@ -1251,6 +1251,70 @@ noise, cell dropout, latency, and odometry error:
   diagnostics (`synthetic_only=True`); all qualification and admission flags
   remain false.
 
+## 484. Noise-Aware Floor Band & Delayed-Odometry Blind-Spot Hardening (2026-12-10)
+
+Full `main` CI (`#48578361491` on `dd0ade1`) passed across all 5 jobs. Addressed
+the two highest-impact edge cases exposed by the stress matrix (§483) identically
+in Python (`sim/rules.py`) and ISO C11 (`firmware/micro_classifier_rules.c`):
+
+- **Per-ray noise-aware floor band (`_floor_band()` / `ray_floor_band()`):**
+  - Scales the floor tolerance per ray as
+    `max(settings.floor_band_m, min(0.9 * tof_mount_height, 4.5 * noise_std * |ray_z|))`
+    in binary64 across both Python and C11 for below-floor OOD rejection, current
+    obstacle classification, and historical blind-spot obstacle classification.
+  - Preserves exact `settings.floor_band_m` behavior when `noise_std == 0`,
+    eliminates spurious OOD/phantom-floor stalls under elevated ToF noise
+    (`0.05–0.08 m`), and preserves strict rejection of real drop-offs/cliffs.
+- **Delayed-odometry blind-spot retention (`_historical_blindspot_points()` /
+  `init_blindspot_history()`):**
+  - Removed the blanket bailout on `odometry_latency_ticks != 0` /
+    `ego_sample_tick != tick` (retaining strict `odometry_latency_ticks == 0`
+    enforcement inside `_registered_motion()` / `compute_registered_motion()`).
+  - Aligns each historical motion step `s` to its lagged odometry entry
+    `ego_slot = min(n - 1, s + ego_lag_ticks)` so obstacles rotated past
+    `±22.5°` remain blocked on flank turns even under odometry delay.
+  - Kept `floor_band=None` optional in `_historical_blindspot_points()` for
+    backward compatibility with direct 4-argument callers.
+- **Regression coverage (`tests/test_rules.py`,
+  `firmware/qemu/test_m55_runner.c`):**
+  - Added noisy-floor jitter tolerance + true-cliff OOD rejection and
+    delayed-odometry flank-blocking tests in both Python (`tests/test_rules.py`)
+    and Cortex-M55 QEMU (`firmware/qemu/test_m55_runner.c`, including a
+    no-history control verifying `RIGHT` is chosen without blind-spot history).
+- **Stress-matrix delta (`seed=20261020`, 48 episodes, Python vs C11):**
+  - Overall success rose from **31/48 → 43/48**, collisions dropped **5 → 3**,
+    timeouts dropped **12 → 2**, and OOD ticks dropped **3,024 → 21**, with
+    **0 wire mismatches and 0 action mismatches** across all **7,913 ticks**
+    (`max_action_abs_err = 1.11e-16`):
+    - `noise_elevated` (`0.05 m`): `0/4 → 3/4` (OOD `580 → 0`, 0 collisions)
+    - `noise_extreme` (`0.08 m`): `0/4 → 3/4` (OOD `1,460 → 0`, 0 collisions)
+    - `odom_delayed` (`2 ticks`): `2/4 → 3/4` (collisions `2 → 1`)
+    - `combined_moderate`: `2/4 → 4/4` (collisions `2 → 0`, OOD `119 → 0`)
+    - `combined_harsh`: `0/4 → 3/4` (OOD `849 → 5`, timeouts `4 → 0`, 1 collision)
+- **Cortex-M55 footprint & QEMU verification (`#48600664788` on `mcp-ci-test` @
+  `20ff941`):**
+  - `firmware/micro_classifier_rules.c`: `-O2` `.text = 9,332 B` (`+72 B`),
+    `.rodata = 3 B`, max function stack `1,024 B` (`+8 B`), dynamic stack `none`;
+    `-Os` `.text = 8,340 B` (`+64 B`), `.rodata = 3 B`, max function stack
+    `992 B` (`0 B`), dynamic stack `none`.
+  - Linked QEMU `mps3-an547` test ELF (all 6 `firmware/*.c` + startup/runner +
+    `libm`/`libc`): `-O2` `36,496 B` text / `296 B` data / `12,656 B` bss;
+    `-Os` `34,528 B` text / `296 B` data / `12,656 B` bss — both `ALL CHECKS PASSED`.
+- **Failed runs retained (`mcp-ci-test`):**
+  - `#48597294566` (`db12e82`): failed `test_historical_blindspot_points_retain_rotated_obstacle_outside_fov`
+    (`floor_band` missing default) and QEMU synthetic fixture #7
+    (`rules_delayed_odom_blindspot_blocks_flank_turn`, curved reaction path fell
+    back to `clearance_radius` for all 3 sectors). Both fixed in `20ff941`.
+  - `#48600664788` attempt 1 (`20ff941`): `C Static Analysis & Cortex-M55 Build
+    Audit` and `Cortex-M55 Linked Execution (QEMU mps3-an547)` passed; `Lint,
+    C/Arm & Fast Core Tests` hit a transient Ubuntu `apt-get` mirror miss
+    (`exit 100`). Rerun attempt 2 passed all 4 triggered jobs (**1,285 passed +
+    1 known QDQ xfail in 140.76 s**, Ruff and `git diff --check` clean).
+- **Evidence limits:** All stress tests, parity checks, and QEMU Cortex-M55 runs
+  remain quarantined synthetic simulation diagnostics; no physical VL53L8CX
+  response, STM32N6570-DK board validation, or Q0-Q4 qualification is claimed.
+  All qualification and admission flags remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

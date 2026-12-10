@@ -10,6 +10,7 @@ on:
         default: rules-scorecard
         options:
           - rules-scorecard
+          - rules-stress-matrix
           - m1a-export-probes
           - c-build-audit
           - qemu-m55
@@ -19,6 +20,11 @@ on:
         required: false
         type: string
         default: "20261020"
+      seeds:
+        description: "Comma-separated seeds (used by rules-stress-matrix)"
+        required: false
+        type: string
+        default: "20261020,20261021"
       register_motion:
         description: "Enable RuleSettings(register_motion=True) for rules-scorecard"
         required: false
@@ -116,6 +122,45 @@ jobs:
         with:
           name: rules-scorecard-report
           path: /tmp/lab-rules/report.json
+          retention-days: 7
+
+  rules-stress-matrix:
+    name: Python & C11 Rules Stress-Test Matrix
+    if: inputs.task == 'rules-stress-matrix'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ".devcontainer/requirements.lock"
+
+      - name: Install hash-locked CPU Python dependencies
+        run: |
+          python -m pip install --require-hashes \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r .devcontainer/requirements.lock
+
+      - name: Run Python & C11 rules stress-test matrix
+        env:
+          LAB_SEEDS: ${{ inputs.seeds }}
+        run: |
+          python -m sim.rules_stress \
+            --seeds "${LAB_SEEDS}" \
+            --reference-check \
+            --output /tmp/lab-stress/report.json \
+            --markdown /tmp/lab-stress/summary.md
+          cat /tmp/lab-stress/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rules-stress-matrix-report
+          path: |
+            /tmp/lab-stress/report.json
+            /tmp/lab-stress/summary.md
           retention-days: 7
 
   m1a-export-probes:

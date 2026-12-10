@@ -175,6 +175,18 @@ class CHostAction(ctypes.Structure):
     ]
 
 
+class CRulesMemory(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_double * 32),
+        ("y", ctypes.c_double * 32),
+        ("last_seen_tick", ctypes.c_uint32 * 32),
+        ("count", ctypes.c_uint32),
+        ("last_tick", ctypes.c_uint32),
+        ("last_ref_tick", ctypes.c_uint32),
+        ("initialized", ctypes.c_uint8),
+    ]
+
+
 CPacketHandler = ctypes.CFUNCTYPE(None, ctypes.POINTER(CPacket), ctypes.c_void_p)
 
 
@@ -337,12 +349,23 @@ def bind_native(path):
         ),
         "mc_v0_rules_config_default": (None, [ctypes.POINTER(CRulesConfig)]),
         "mc_v0_rules_settings_default": (None, [ctypes.POINTER(CRulesSettings)]),
+        "mc_v0_rules_memory_reset": (None, [ctypes.POINTER(CRulesMemory)]),
         "mc_v0_rules_decide": (
             ctypes.c_int,
             [
                 ctypes.POINTER(CRulesInput),
                 ctypes.POINTER(CRulesConfig),
                 ctypes.POINTER(CRulesSettings),
+                ctypes.POINTER(CDecision),
+            ],
+        ),
+        "mc_v0_rules_decide_with_memory": (
+            ctypes.c_int,
+            [
+                ctypes.POINTER(CRulesInput),
+                ctypes.POINTER(CRulesConfig),
+                ctypes.POINTER(CRulesSettings),
+                ctypes.POINTER(CRulesMemory),
                 ctypes.POINTER(CDecision),
             ],
         ),

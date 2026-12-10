@@ -20,6 +20,9 @@ _Static_assert(MC_V0_RULES_GRID_SIDE == 8 && MC_V0_RULES_GRID_CELLS == 64 &&
 static const double k_pi = 3.14159265358979323846;
 static const double k_two_pi = 6.28318530717958647692;
 static const double k_step_cap = 0.05;
+static const double k_memory_max_range_m = 1.6;
+static const double k_memory_min_x_m = -0.60;
+static const double k_memory_merge_dist_sq = 0.08 * 0.08;
 
 typedef struct {
     double cos_a[MC_V0_RULES_GRID_SIDE];
@@ -39,6 +42,7 @@ typedef struct {
     double rel_sin[MC_V0_RULES_HISTORY_TICKS];
     uint64_t current_obs_mask;
     uint64_t blindspot_mask[MC_V0_RULES_HISTORY_TICKS];
+    const mc_v0_rules_memory *memory;
     uint8_t capture_slot[MC_V0_RULES_HISTORY_TICKS];
     uint8_t registered_mode;
 } obstacle_ctx;
@@ -574,6 +578,18 @@ static int batch_clears_all_obstacles(const mc_v0_rules_input *input,
             }
         }
     }
+
+    if (ctx->memory != NULL) {
+        uint32_t mcount = ctx->memory->count;
+        if (mcount > MC_V0_RULES_MEMORY_CAPACITY) {
+            mcount = MC_V0_RULES_MEMORY_CAPACITY;
+        }
+        for (uint32_t i = 0u; i < mcount; ++i) {
+            if (!point_clears_batch(ctx->memory->x[i], ctx->memory->y[i], batch, radius_sq)) {
+                return 0;
+            }
+        }
+    }
     return 1;
 }
 
@@ -739,10 +755,287 @@ void mc_v0_rules_settings_default(mc_v0_rules_settings *settings) {
     settings->register_motion = 0u;
 }
 
+void mc_v0_rules_memory_reset(mc_v0_rules_memory *memory) {
+    if (memory == NULL) {
+        return;
+    }
+    memset(memory, 0, sizeof(*memory));
+}
+
+static int history_ego_valid_for_memory(const mc_v0_rules_input *input,
+                                        const mc_v0_rules_config *config,
+                                        uint32_t start_slot) {
+    uint32_t n = config->history_ticks;
+    if (!input->has_history || input->history_count != n || start_slot >= n) {
+        return 0;
+    }
+    for (uint32_t slot = 0u; slot < n; ++slot) {
+        if (input->history_valid[slot] > 1u) {
+            return 0;
+        }
+        for (size_t k = 0u; k < 4u; ++k) {
+            if (!isfinite(input->history_ego[slot][k])) {
+                return 0;
+            }
+        }
+    }
+    if (!input->history_valid[n - 1u]) {
+        return 0;
+    }
+    for (size_t k = 0u; k < 4u; ++k) {
+        if (input->history_ego[n - 1u][k] != input->ego[k]) {
+            return 0;
+        }
+    }
+    double speed_lim = fmax(config->max_speed, (double)(float)config->max_speed);
+    double turn_lim = fmax(config->max_turn_rate, (double)(float)config->max_turn_rate);
+    for (uint32_t slot = start_slot; slot < n; ++slot) {
+        if (!input->history_valid[slot]) {
+            return 0;
+        }
+        double v = (double)input->history_ego[slot][0];
+        double w = (double)input->history_ego[slot][1];
+        if (v < 0.0 || v > speed_lim || fabs(w) > turn_lim) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void memory_prepare(mc_v0_rules_memory *memory,
+                           const mc_v0_rules_input *input,
+                           const mc_v0_rules_config *config,
+                           uint32_t ref_tick) {
+    if (memory == NULL) {
+        return;
+    }
+    if (!memory->initialized || memory->count > MC_V0_RULES_MEMORY_CAPACITY ||
+        input->tick <= memory->last_tick || ref_tick < memory->last_ref_tick) {
+        mc_v0_rules_memory_reset(memory);
+        return;
+    }
+
+    uint32_t delta_ref = ref_tick - memory->last_ref_tick;
+    double px = 0.0;
+    double py = 0.0;
+    double pyaw = 0.0;
+    if (delta_ref > 0u) {
+        uint32_t n = config->history_ticks;
+        uint32_t oldest_step = memory->last_ref_tick + 1u;
+        uint32_t ego_lag_ticks = input->tick - input->ego_sample_tick;
+        if (input->has_history && input->history_count == n) {
+            if (input->tick < oldest_step) {
+                mc_v0_rules_memory_reset(memory);
+                return;
+            }
+            uint32_t offset = input->tick - oldest_step;
+            if (offset >= n) {
+                mc_v0_rules_memory_reset(memory);
+                return;
+            }
+            uint32_t start_slot = (n - 1u) - offset;
+            if (!history_ego_valid_for_memory(input, config, start_slot)) {
+                mc_v0_rules_memory_reset(memory);
+                return;
+            }
+            for (uint32_t step_tick = oldest_step; step_tick <= ref_tick; ++step_tick) {
+                uint32_t slot = (n - 1u) - (input->tick - step_tick);
+                uint32_t ego_slot =
+                    (ego_lag_ticks >= (n - 1u) - slot) ? (n - 1u) : (slot + ego_lag_ticks);
+                integrate_pose(&px, &py, &pyaw,
+                               (double)input->history_ego[ego_slot][0],
+                               (double)input->history_ego[ego_slot][1],
+                               config->dt);
+            }
+        } else if (!input->has_history && input->tick == memory->last_tick + 1u &&
+                   delta_ref == 1u) {
+            integrate_pose(&px, &py, &pyaw,
+                           (double)input->ego[0],
+                           (double)input->ego[1],
+                           config->dt);
+        } else {
+            mc_v0_rules_memory_reset(memory);
+            return;
+        }
+    }
+
+    double rc = cos(pyaw);
+    double rs = sin(pyaw);
+    double max_mem_range = fmin(config->max_range, k_memory_max_range_m);
+    double half_view = config->field_of_view * 0.5;
+    uint32_t out = 0u;
+    for (uint32_t i = 0u; i < memory->count; ++i) {
+        double ox = memory->x[i];
+        double oy = memory->y[i];
+        uint32_t seen = memory->last_seen_tick[i];
+        if (!isfinite(ox) || !isfinite(oy) || ref_tick < seen ||
+            (ref_tick - seen) > MC_V0_RULES_MEMORY_TTL_TICKS) {
+            continue;
+        }
+        double nx = ox;
+        double ny = oy;
+        if (delta_ref > 0u) {
+            double dx = ox - px;
+            double dy = oy - py;
+            nx = dx * rc + dy * rs;
+            ny = -dx * rs + dy * rc;
+        }
+        double dist = hypot(nx, ny);
+        double brg = atan2(ny, nx);
+        if (!isfinite(dist) || !isfinite(brg) || dist >= max_mem_range ||
+            nx < k_memory_min_x_m || fabs(brg) <= half_view - 1e-6) {
+            continue;
+        }
+        memory->x[out] = nx;
+        memory->y[out] = ny;
+        memory->last_seen_tick[out] = seen;
+        ++out;
+    }
+    memory->count = out;
+}
+
+static void memory_insert(mc_v0_rules_memory *memory, double nx, double ny, uint32_t seen_tick) {
+    uint32_t best = MC_V0_RULES_MEMORY_CAPACITY;
+    double best_sq = k_memory_merge_dist_sq;
+    for (uint32_t i = 0u; i < memory->count; ++i) {
+        double dx = memory->x[i] - nx;
+        double dy = memory->y[i] - ny;
+        double dsq = dx * dx + dy * dy;
+        if (dsq <= best_sq && (best == MC_V0_RULES_MEMORY_CAPACITY || dsq < best_sq)) {
+            best = i;
+            best_sq = dsq;
+        }
+    }
+    if (best < memory->count) {
+        if (seen_tick >= memory->last_seen_tick[best]) {
+            memory->x[best] = nx;
+            memory->y[best] = ny;
+            memory->last_seen_tick[best] = seen_tick;
+        }
+        return;
+    }
+    if (memory->count < MC_V0_RULES_MEMORY_CAPACITY) {
+        uint32_t idx = memory->count;
+        memory->x[idx] = nx;
+        memory->y[idx] = ny;
+        memory->last_seen_tick[idx] = seen_tick;
+        memory->count = idx + 1u;
+        return;
+    }
+    uint32_t victim = 0u;
+    uint32_t oldest_seen = memory->last_seen_tick[0];
+    double farthest_sq = memory->x[0] * memory->x[0] + memory->y[0] * memory->y[0];
+    for (uint32_t i = 1u; i < MC_V0_RULES_MEMORY_CAPACITY; ++i) {
+        uint32_t s = memory->last_seen_tick[i];
+        double rsq = memory->x[i] * memory->x[i] + memory->y[i] * memory->y[i];
+        if (s < oldest_seen || (s == oldest_seen && rsq > farthest_sq)) {
+            victim = i;
+            oldest_seen = s;
+            farthest_sq = rsq;
+        }
+    }
+    if (seen_tick >= oldest_seen) {
+        memory->x[victim] = nx;
+        memory->y[victim] = ny;
+        memory->last_seen_tick[victim] = seen_tick;
+    }
+}
+
+static void memory_ingest(mc_v0_rules_memory *memory,
+                          const mc_v0_rules_input *input,
+                          const mc_v0_rules_config *config,
+                          uint32_t ref_tick,
+                          const ray_lut *lut,
+                          const obstacle_ctx *ctx) {
+    if (memory == NULL) {
+        return;
+    }
+    double max_mem_range = fmin(config->max_range, k_memory_max_range_m);
+
+    uint64_t mask = ctx->current_obs_mask;
+    while (mask != 0u) {
+        size_t cell = 0u;
+        uint64_t tmp = mask;
+        while ((tmp & UINT64_C(1)) == 0u) {
+            tmp >>= 1u;
+            ++cell;
+        }
+        mask &= ~(UINT64_C(1) << cell);
+        size_t row = cell / MC_V0_RULES_GRID_SIDE;
+        size_t col = cell % MC_V0_RULES_GRID_SIDE;
+        double drx = 0.0;
+        double dry = 0.0;
+        double drz = 0.0;
+        ray_direction(lut, row, col, &drx, &dry, &drz);
+        double rng = (double)input->tof_m[cell];
+        double ox = rng * drx;
+        double oy = rng * dry;
+        if (ctx->registered_mode) {
+            double dx = ox - ctx->reg_x;
+            double dy = oy - ctx->reg_y;
+            ox = dx * ctx->reg_cos + dy * ctx->reg_sin;
+            oy = -dx * ctx->reg_sin + dy * ctx->reg_cos;
+        }
+        if (ox >= k_memory_min_x_m && hypot(ox, oy) < max_mem_range) {
+            memory_insert(memory, ox, oy, ref_tick);
+        }
+    }
+
+    uint32_t n = config->history_ticks;
+    for (uint32_t slot = 0u; slot + 1u < n; ++slot) {
+        uint64_t hmask = ctx->blindspot_mask[slot];
+        if (hmask == 0u) {
+            continue;
+        }
+        uint8_t cap = ctx->capture_slot[slot];
+        uint32_t cap_back = (n - 1u) - (uint32_t)cap;
+        uint32_t cap_tick = (input->tick >= cap_back) ? (input->tick - cap_back) : 0u;
+        double rx0 = ctx->rel_x[cap];
+        double ry0 = ctx->rel_y[cap];
+        double rc = ctx->rel_cos[cap];
+        double rs = ctx->rel_sin[cap];
+        while (hmask != 0u) {
+            size_t cell = 0u;
+            uint64_t tmp = hmask;
+            while ((tmp & UINT64_C(1)) == 0u) {
+                tmp >>= 1u;
+                ++cell;
+            }
+            hmask &= ~(UINT64_C(1) << cell);
+            size_t row = cell / MC_V0_RULES_GRID_SIDE;
+            size_t col = cell % MC_V0_RULES_GRID_SIDE;
+            double drx = 0.0;
+            double dry = 0.0;
+            double drz = 0.0;
+            ray_direction(lut, row, col, &drx, &dry, &drz);
+            double rng = (double)input->history_tof_m[slot][cell];
+            double dx = rng * drx - rx0;
+            double dy = rng * dry - ry0;
+            double ox = dx * rc + dy * rs;
+            double oy = -dx * rs + dy * rc;
+            if (ox >= k_memory_min_x_m && hypot(ox, oy) < max_mem_range) {
+                memory_insert(memory, ox, oy, cap_tick);
+            }
+        }
+    }
+
+    memory->last_tick = input->tick;
+    memory->last_ref_tick = ref_tick;
+    memory->initialized = 1u;
+}
+
 mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
                                 const mc_v0_rules_config *config,
                                 const mc_v0_rules_settings *settings,
                                 mc_v0_decision *output) {
+    return mc_v0_rules_decide_with_memory(input, config, settings, NULL, output);
+}
+
+mc_v0_result mc_v0_rules_decide_with_memory(const mc_v0_rules_input *input,
+                                            const mc_v0_rules_config *config,
+                                            const mc_v0_rules_settings *settings,
+                                            mc_v0_rules_memory *memory,
+                                            mc_v0_decision *output) {
     if (input == NULL || output == NULL || !valid_config(config) ||
         !valid_settings(settings)) {
         return MC_V0_ERROR_ARGUMENT;
@@ -886,6 +1179,12 @@ mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
     if (!isfinite(envelope) || envelope >= config->max_range) {
         init_rejected_decision(output, seq, ts_us, MC_V0_STATUS_REJECT_OUT_OF_DOMAIN);
         return MC_V0_RULES_OK;
+    }
+
+    uint32_t ref_tick = settings->register_motion ? input->tick : input->tof_sample_tick;
+    if (memory != NULL) {
+        memory_prepare(memory, input, config, ref_tick);
+        ctx.memory = memory;
     }
 
     double reaction_s = age + config->dt;
@@ -1037,6 +1336,10 @@ mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
             }
         }
         tier = safe_tier;
+    }
+
+    if (memory != NULL) {
+        memory_ingest(memory, input, config, ref_tick, &lut, &ctx);
     }
 
     memset(output, 0, sizeof(*output));

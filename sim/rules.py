@@ -30,6 +30,48 @@ from sim.rover import (
     write_episode,
 )
 
+RULES_MEMORY_CAPACITY = 32
+RULES_MEMORY_TTL_TICKS = 32
+_MEMORY_MAX_RANGE_M = 1.6
+_MEMORY_MIN_X_M = -0.60
+_MEMORY_MERGE_DIST_SQ = 0.08 * 0.08
+
+
+class RuleMemory:
+    """Caller-owned, fixed-capacity body-frame flank obstacle memory.
+
+    Mirrors ``mc_v0_rules_memory`` in ``firmware/include/micro_classifier_rules.h``
+    bit-for-bit in binary64.
+    """
+
+    __slots__ = (
+        "count",
+        "initialized",
+        "last_ref_tick",
+        "last_seen_tick",
+        "last_tick",
+        "x",
+        "y",
+    )
+
+    def __init__(self):
+        self.x = [0.0] * RULES_MEMORY_CAPACITY
+        self.y = [0.0] * RULES_MEMORY_CAPACITY
+        self.last_seen_tick = [0] * RULES_MEMORY_CAPACITY
+        self.count = 0
+        self.last_tick = 0
+        self.last_ref_tick = 0
+        self.initialized = False
+
+    def reset(self):
+        self.x = [0.0] * RULES_MEMORY_CAPACITY
+        self.y = [0.0] * RULES_MEMORY_CAPACITY
+        self.last_seen_tick = [0] * RULES_MEMORY_CAPACITY
+        self.count = 0
+        self.last_tick = 0
+        self.last_ref_tick = 0
+        self.initialized = False
+
 
 @dataclass(frozen=True)
 class RuleSettings:
@@ -142,24 +184,26 @@ def _floor_band(rays, config, settings):
     return np.maximum(settings.floor_band_m, noise_band)
 
 
-def _historical_blindspot_points(
+def _historical_blindspot_with_ticks(
     observation, config, rays, settings, floor_band=None
 ):
-    """Project valid historical obstacle points that rotated outside the current FOV."""
+    """Project valid historical obstacle points and capture ticks outside current FOV."""
     if floor_band is None:
         floor_band = _floor_band(rays, config, settings)
+    empty_pts = np.empty((0, 2), dtype=np.float64)
+    empty_ticks = []
     ego_sample_tick = observation.get("ego_sample_tick", observation["tick"])
     if (
         type(ego_sample_tick) is not int
         or not 0 <= ego_sample_tick <= observation["tick"]
     ):
-        return np.empty((0, 2), dtype=np.float64)
+        return empty_pts, empty_ticks
     ego_lag_ticks = observation["tick"] - ego_sample_tick
     if not all(
         key in observation
         for key in ("history_ego", "history_tof_m", "history_tof_valid", "history_valid")
     ):
-        return np.empty((0, 2), dtype=np.float64)
+        return empty_pts, empty_ticks
     history_ego = np.asarray(observation["history_ego"])
     history_tof = np.asarray(observation["history_tof_m"])
     history_tof_valid = np.asarray(observation["history_tof_valid"])
@@ -181,7 +225,7 @@ def _historical_blindspot_points(
         or not np.array_equal(history_tof[-1], observation["tof_m"])
         or not np.array_equal(history_tof_valid[-1], observation["tof_valid"])
     ):
-        return np.empty((0, 2), dtype=np.float64)
+        return empty_pts, empty_ticks
     speed_limit = max(config.max_speed, float(np.float32(config.max_speed)))
     turn_limit = max(config.max_turn_rate, float(np.float32(config.max_turn_rate)))
     valid_ego = history_ego[history_valid]
@@ -190,15 +234,15 @@ def _historical_blindspot_points(
         or (valid_ego[:, 0] > speed_limit).any()
         or (np.abs(valid_ego[:, 1]) > turn_limit).any()
     ):
-        return np.empty((0, 2), dtype=np.float64)
+        return empty_pts, empty_ticks
     first_valid = int(np.argmax(history_valid))
     if not history_valid[first_valid:].all():
-        return np.empty((0, 2), dtype=np.float64)
+        return empty_pts, empty_ticks
 
     age_ticks = observation["tick"] - observation["tof_sample_tick"]
     ref_slot = (n - 1) if settings.register_motion else (n - 1 - age_ticks)
     if ref_slot <= first_valid:
-        return np.empty((0, 2), dtype=np.float64)
+        return empty_pts, empty_ticks
 
     rel_pos = {}
     rel_yaw = {}
@@ -212,7 +256,9 @@ def _historical_blindspot_points(
         rel_yaw[start] = yaw
 
     half_view = config.field_of_view / 2
+    tick = observation["tick"]
     collected = []
+    collected_ticks = []
     for slot in range(first_valid, n - 1):
         if (
             slot > first_valid
@@ -241,10 +287,206 @@ def _historical_blindspot_points(
         dists = np.linalg.norm(in_ref, axis=-1)
         blind = (np.abs(bearings) > half_view - 1e-6) & (dists < config.max_range)
         if blind.any():
-            collected.append(in_ref[blind])
+            selected = in_ref[blind]
+            cap_back = (n - 1) - capture_slot
+            cap_tick = max(0, tick - cap_back)
+            collected.append(selected)
+            collected_ticks.extend([cap_tick] * len(selected))
     if not collected:
-        return np.empty((0, 2), dtype=np.float64)
-    return np.concatenate(collected, axis=0)
+        return empty_pts, empty_ticks
+    return np.concatenate(collected, axis=0), collected_ticks
+
+
+def _historical_blindspot_points(
+    observation, config, rays, settings, floor_band=None
+):
+    """Project valid historical obstacle points that rotated outside the current FOV."""
+    points, _ = _historical_blindspot_with_ticks(
+        observation, config, rays, settings, floor_band
+    )
+    return points
+
+
+def _history_ego_valid_for_memory(observation, config, start_slot):
+    n = config.history_ticks
+    if start_slot < 0 or start_slot >= n:
+        return False
+    history_ego = np.asarray(observation["history_ego"])
+    history_valid = np.asarray(observation["history_valid"])
+    if (
+        history_ego.shape != (n, 4)
+        or history_ego.dtype.kind not in "iuf"
+        or not np.isfinite(history_ego).all()
+        or history_valid.shape != (n,)
+        or history_valid.dtype.kind != "b"
+        or not history_valid[-1]
+        or not np.array_equal(history_ego[-1], observation["ego"])
+        or not history_valid[start_slot:].all()
+    ):
+        return False
+    speed_limit = max(config.max_speed, float(np.float32(config.max_speed)))
+    turn_limit = max(config.max_turn_rate, float(np.float32(config.max_turn_rate)))
+    window = history_ego[start_slot:]
+    return not (
+        (window[:, 0] < 0).any()
+        or (window[:, 0] > speed_limit).any()
+        or (np.abs(window[:, 1]) > turn_limit).any()
+    )
+
+
+def _memory_prepare(memory, observation, ego, config, ref_tick):
+    tick = observation["tick"]
+    if (
+        not memory.initialized
+        or memory.count > RULES_MEMORY_CAPACITY
+        or tick <= memory.last_tick
+        or ref_tick < memory.last_ref_tick
+    ):
+        memory.reset()
+        return
+
+    delta_ref = ref_tick - memory.last_ref_tick
+    px, py, pyaw = 0.0, 0.0, 0.0
+    if delta_ref > 0:
+        n = config.history_ticks
+        oldest_step = memory.last_ref_tick + 1
+        ego_sample_tick = observation.get("ego_sample_tick", tick)
+        ego_lag_ticks = tick - ego_sample_tick
+        has_history = all(
+            key in observation
+            for key in (
+                "history_ego",
+                "history_tof_m",
+                "history_tof_valid",
+                "history_valid",
+            )
+        )
+        if has_history and len(observation["history_valid"]) == n:
+            if tick < oldest_step:
+                memory.reset()
+                return
+            offset = tick - oldest_step
+            if offset >= n:
+                memory.reset()
+                return
+            start_slot = (n - 1) - offset
+            if not _history_ego_valid_for_memory(observation, config, start_slot):
+                memory.reset()
+                return
+            history_ego = np.asarray(observation["history_ego"])
+            pos = np.zeros(2, dtype=np.float64)
+            for step_tick in range(oldest_step, ref_tick + 1):
+                slot = (n - 1) - (tick - step_tick)
+                ego_slot = min(n - 1, slot + ego_lag_ticks)
+                pos, pyaw = integrate(
+                    pos,
+                    pyaw,
+                    float(history_ego[ego_slot, 0]),
+                    float(history_ego[ego_slot, 1]),
+                    config.dt,
+                )
+            px, py = float(pos[0]), float(pos[1])
+        elif not has_history and tick == memory.last_tick + 1 and delta_ref == 1:
+            pos, pyaw = integrate(
+                (0.0, 0.0), 0.0, float(ego[0]), float(ego[1]), config.dt
+            )
+            px, py = float(pos[0]), float(pos[1])
+        else:
+            memory.reset()
+            return
+
+    rc, rs = math.cos(pyaw), math.sin(pyaw)
+    max_mem_range = min(config.max_range, _MEMORY_MAX_RANGE_M)
+    half_view = config.field_of_view * 0.5
+    out = 0
+    for i in range(memory.count):
+        ox = memory.x[i]
+        oy = memory.y[i]
+        seen = memory.last_seen_tick[i]
+        if (
+            not math.isfinite(ox)
+            or not math.isfinite(oy)
+            or ref_tick < seen
+            or (ref_tick - seen) > RULES_MEMORY_TTL_TICKS
+        ):
+            continue
+        nx, ny = ox, oy
+        if delta_ref > 0:
+            dx = ox - px
+            dy = oy - py
+            nx = dx * rc + dy * rs
+            ny = -dx * rs + dy * rc
+        dist = math.hypot(nx, ny)
+        brg = math.atan2(ny, nx)
+        if (
+            not math.isfinite(dist)
+            or not math.isfinite(brg)
+            or dist >= max_mem_range
+            or nx < _MEMORY_MIN_X_M
+            or abs(brg) <= half_view - 1e-6
+        ):
+            continue
+        memory.x[out] = nx
+        memory.y[out] = ny
+        memory.last_seen_tick[out] = seen
+        out += 1
+    memory.count = out
+
+
+def _memory_insert(memory, nx, ny, seen_tick):
+    best = RULES_MEMORY_CAPACITY
+    best_sq = _MEMORY_MERGE_DIST_SQ
+    for i in range(memory.count):
+        dx = memory.x[i] - nx
+        dy = memory.y[i] - ny
+        dsq = dx * dx + dy * dy
+        if dsq <= best_sq and (best == RULES_MEMORY_CAPACITY or dsq < best_sq):
+            best = i
+            best_sq = dsq
+    if best < memory.count:
+        if seen_tick >= memory.last_seen_tick[best]:
+            memory.x[best] = nx
+            memory.y[best] = ny
+            memory.last_seen_tick[best] = seen_tick
+        return
+    if memory.count < RULES_MEMORY_CAPACITY:
+        idx = memory.count
+        memory.x[idx] = nx
+        memory.y[idx] = ny
+        memory.last_seen_tick[idx] = seen_tick
+        memory.count = idx + 1
+        return
+    victim = 0
+    oldest_seen = memory.last_seen_tick[0]
+    farthest_sq = memory.x[0] * memory.x[0] + memory.y[0] * memory.y[0]
+    for i in range(1, RULES_MEMORY_CAPACITY):
+        s = memory.last_seen_tick[i]
+        rsq = memory.x[i] * memory.x[i] + memory.y[i] * memory.y[i]
+        if s < oldest_seen or (s == oldest_seen and rsq > farthest_sq):
+            victim = i
+            oldest_seen = s
+            farthest_sq = rsq
+    if seen_tick >= oldest_seen:
+        memory.x[victim] = nx
+        memory.y[victim] = ny
+        memory.last_seen_tick[victim] = seen_tick
+
+
+def _memory_ingest(
+    memory, tick, ref_tick, config, obstacle_points, blindspot_points, blindspot_ticks
+):
+    max_mem_range = min(config.max_range, _MEMORY_MAX_RANGE_M)
+    for point in obstacle_points:
+        ox, oy = float(point[0]), float(point[1])
+        if ox >= _MEMORY_MIN_X_M and math.hypot(ox, oy) < max_mem_range:
+            _memory_insert(memory, ox, oy, ref_tick)
+    for point, cap_tick in zip(blindspot_points, blindspot_ticks, strict=True):
+        ox, oy = float(point[0]), float(point[1])
+        if ox >= _MEMORY_MIN_X_M and math.hypot(ox, oy) < max_mem_range:
+            _memory_insert(memory, ox, oy, cap_tick)
+    memory.last_tick = tick
+    memory.last_ref_tick = ref_tick
+    memory.initialized = True
 
 
 def _sweep_polyline(
@@ -329,12 +571,14 @@ def _polyline_clear(obstacle_points, polyline, clearance_radius):
     return bool((dist_sq > radius_sq).all())
 
 
-def decide(observation, *, config=None, settings=None):
+def decide(observation, *, config=None, settings=None, memory=None):
     """Return heuristic selections, not geometric labels or calibrated probabilities."""
     config = Config() if config is None else config
     settings = RuleSettings() if settings is None else settings
     if not isinstance(config, Config) or not isinstance(settings, RuleSettings):
         raise TypeError("rules require Config and RuleSettings")
+    if memory is not None and not isinstance(memory, RuleMemory):
+        raise TypeError("rules memory must be a RuleMemory or None")
     rejected = Decision(status=Status.REJECT_OUT_OF_DOMAIN)
     try:
         ego, ranges, valid, _ = validate_observation(observation, config)
@@ -381,7 +625,7 @@ def decide(observation, *, config=None, settings=None):
             )
         except (TypeError, ValueError, KeyError, OverflowError):
             return rejected
-    blindspot_points = _historical_blindspot_points(
+    blindspot_points, blindspot_ticks = _historical_blindspot_with_ticks(
         observation, config, rays, settings, floor_band
     )
     all_obstacle_points = (
@@ -400,6 +644,22 @@ def decide(observation, *, config=None, settings=None):
     envelope = stopping_envelope(speed, age, config)
     if envelope >= config.max_range:
         return rejected
+    ref_tick = (
+        observation["tick"]
+        if settings.register_motion
+        else observation["tof_sample_tick"]
+    )
+    if memory is not None:
+        _memory_prepare(memory, observation, ego, config, ref_tick)
+        if memory.count:
+            mem_points = np.column_stack(
+                (memory.x[: memory.count], memory.y[: memory.count])
+            )
+            all_obstacle_points = (
+                np.concatenate((all_obstacle_points, mem_points), axis=0)
+                if all_obstacle_points.size
+                else mem_points
+            )
     reaction_s = age + config.dt
     noise_margin = 4.0 * config.noise_std
     clearance_radius = config.radius + noise_margin
@@ -521,6 +781,17 @@ def decide(observation, *, config=None, settings=None):
             if _polyline_clear(all_obstacle_points, turn_poly, clearance_radius):
                 safe_tier = candidate
         tier = safe_tier
+
+    if memory is not None:
+        _memory_ingest(
+            memory,
+            observation["tick"],
+            ref_tick,
+            config,
+            obstacle_points,
+            blindspot_points,
+            blindspot_ticks,
+        )
 
     selections = (blocked, sector, tier)
     answers = tuple(
@@ -696,7 +967,7 @@ def host_action(state_frame, decision_frame, *, config=None, settings=None):
     return np.array([speed, turn])
 
 
-def wire_step(observation, *, config=None, settings=None):
+def wire_step(observation, *, config=None, settings=None, memory=None):
     """Loop back state and decision frames; no true pose, map or reference answers."""
     from interface.protocol import encode_decision
 
@@ -708,7 +979,7 @@ def wire_step(observation, *, config=None, settings=None):
         dtype=np.float32,
     )
     module_input["goal_body_m"] = module_input["ego"][2:].copy()
-    decision = decide(module_input, config=config, settings=settings)
+    decision = decide(module_input, config=config, settings=settings, memory=memory)
     decision_frame = encode_decision(decision)
     return (
         host_action(state_frame, decision_frame, config=config, settings=settings),

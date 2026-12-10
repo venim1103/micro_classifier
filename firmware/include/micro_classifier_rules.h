@@ -8,6 +8,8 @@
 #define MC_V0_RULES_GRID_SIDE UINT32_C(8)
 #define MC_V0_RULES_GRID_CELLS UINT32_C(64)
 #define MC_V0_RULES_HISTORY_TICKS MC_V0_STATE_HISTORY_TICKS
+#define MC_V0_RULES_MEMORY_CAPACITY UINT32_C(32)
+#define MC_V0_RULES_MEMORY_TTL_TICKS UINT32_C(32)
 
 typedef struct {
     double dt;
@@ -59,8 +61,24 @@ typedef struct {
     uint8_t admitted;
 } mc_v0_host_action;
 
+/* Caller-owned, fixed-capacity body-frame flank obstacle memory.
+ * Propagates previously seen near-field obstacle points across ticks via
+ * odometry integration so obstacles rotated outside the +/-FOV/2 sensor cone
+ * remain tracked beyond the 8-tick observation history window.
+ */
+typedef struct {
+    double x[MC_V0_RULES_MEMORY_CAPACITY];
+    double y[MC_V0_RULES_MEMORY_CAPACITY];
+    uint32_t last_seen_tick[MC_V0_RULES_MEMORY_CAPACITY];
+    uint32_t count;
+    uint32_t last_tick;
+    uint32_t last_ref_tick;
+    uint8_t initialized;
+} mc_v0_rules_memory;
+
 void mc_v0_rules_config_default(mc_v0_rules_config *config);
 void mc_v0_rules_settings_default(mc_v0_rules_settings *settings);
+void mc_v0_rules_memory_reset(mc_v0_rules_memory *memory);
 
 /* Unqualified observation-only heuristic for the synthetic rover profile.
  * Populates a catalogue-1 (3-question, model_version 0) mc_v0_decision.
@@ -71,6 +89,17 @@ mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
                                 const mc_v0_rules_config *config,
                                 const mc_v0_rules_settings *settings,
                                 mc_v0_decision *output);
+
+/* Same heuristic with optional caller-owned flank obstacle memory.
+ * Passing memory == NULL is identical to mc_v0_rules_decide().
+ * Rejected frames (STALE / OUT_OF_DOMAIN) and invalid arguments do not mutate
+ * memory.
+ */
+mc_v0_result mc_v0_rules_decide_with_memory(const mc_v0_rules_input *input,
+                                            const mc_v0_rules_config *config,
+                                            const mc_v0_rules_settings *settings,
+                                            mc_v0_rules_memory *memory,
+                                            mc_v0_decision *output);
 
 /* Diagnostic host wire-safety consumer matching sim/rules.py:host_action().
  * Decodes state_frame and decision_frame via mc_v0_decode_{state,decision}(),

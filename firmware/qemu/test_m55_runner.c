@@ -904,6 +904,122 @@ static void test_host_action_wire_consumer(void) {
           "host_null_output_err");
 }
 
+static void test_rules_flank_memory(void) {
+    mc_v0_rules_config cfg;
+    mc_v0_rules_settings set;
+    mc_v0_rules_config_default(&cfg);
+    mc_v0_rules_settings_default(&set);
+    cfg.noise_std = 0.0;
+    cfg.latency_ticks = 0u;
+
+    static mc_v0_rules_input in;
+    static mc_v0_rules_memory mem;
+    mc_v0_rules_memory_reset(&mem);
+
+    /* Tick 0: see close obstacle on right edge (col 7, 0.35 m), no history buffer. */
+    fill_floor_frame(&in, &cfg);
+    in.ego[2] = 2.0f;
+    in.ego[3] = -2.0f;
+    in.goal_body_m[0] = 2.0f;
+    in.goal_body_m[1] = -2.0f;
+    in.tof_valid[3u * 8u + 7u] = 1u;
+    in.tof_m[3u * 8u + 7u] = 0.35f;
+
+    mc_v0_decision dec = {0};
+    check(mc_v0_rules_decide_with_memory(&in, &cfg, &set, &mem, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_OK && mem.initialized == 1u && mem.count == 1u &&
+              mem.last_tick == 0u && mem.last_ref_tick == 0u,
+          "mem_tick0_ingest");
+
+    /* Ticks 1..3: pivot left (w=+1.5) so obstacle rotates past -22.5 deg into right blind spot. */
+    for (uint32_t t = 1u; t <= 3u; ++t) {
+        fill_floor_frame(&in, &cfg);
+        in.tick = t;
+        in.time_s = (double)t * cfg.dt;
+        in.tof_sample_tick = t;
+        in.ego_sample_tick = t;
+        in.ego[0] = 0.0f;
+        in.ego[1] = 1.5f;
+        in.ego[2] = 2.0f;
+        in.ego[3] = -2.0f;
+        in.goal_body_m[0] = 2.0f;
+        in.goal_body_m[1] = -2.0f;
+        check(mc_v0_rules_decide_with_memory(&in, &cfg, &set, &mem, &dec) == MC_V0_RULES_OK &&
+                  dec.status == MC_V0_STATUS_OK && mem.count == 1u,
+              "mem_pivot_retain");
+    }
+
+    /* Ticks 4..12: hold still beyond the 8-tick history window; flank memory still blocks RIGHT. */
+    for (uint32_t t = 4u; t <= 12u; ++t) {
+        fill_floor_frame(&in, &cfg);
+        in.tick = t;
+        in.time_s = (double)t * cfg.dt;
+        in.tof_sample_tick = t;
+        in.ego_sample_tick = t;
+        in.ego[0] = 0.0f;
+        in.ego[1] = 0.0f;
+        in.ego[2] = 2.0f;
+        in.ego[3] = -2.0f;
+        in.goal_body_m[0] = 2.0f;
+        in.goal_body_m[1] = -2.0f;
+        check(mc_v0_rules_decide_with_memory(&in, &cfg, &set, &mem, &dec) == MC_V0_RULES_OK &&
+                  dec.status == MC_V0_STATUS_OK,
+              "mem_hold_step");
+    }
+    check(mem.count == 1u && dec.answers[1].selected != MC_V0_CLEAR_SECTOR_RIGHT,
+          "mem_tick12_blocks_right_beyond_history");
+
+    /* Control: stateless call on identical tick-12 frame chooses RIGHT toward goal. */
+    mc_v0_decision stateless = {0};
+    check(mc_v0_rules_decide(&in, &cfg, &set, &stateless) == MC_V0_RULES_OK &&
+              stateless.status == MC_V0_STATUS_OK &&
+              stateless.answers[1].selected == MC_V0_CLEAR_SECTOR_RIGHT,
+          "mem_tick12_stateless_turns_right");
+
+    /* Rejected frame (NaN ego) must not mutate memory. */
+    in.tick = 13u;
+    in.time_s = 13.0 * cfg.dt;
+    in.tof_sample_tick = 13u;
+    in.ego_sample_tick = 13u;
+    in.ego[0] = NAN;
+    check(mc_v0_rules_decide_with_memory(&in, &cfg, &set, &mem, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_REJECT_OUT_OF_DOMAIN &&
+              mem.count == 1u && mem.last_tick == 12u,
+          "mem_reject_no_mutate");
+
+    /* Advance through exact TTL boundary: tick 32 retains, tick 33 expires. */
+    for (uint32_t t = 13u; t <= 32u; ++t) {
+        fill_floor_frame(&in, &cfg);
+        in.tick = t;
+        in.time_s = (double)t * cfg.dt;
+        in.tof_sample_tick = t;
+        in.ego_sample_tick = t;
+        in.ego[2] = 2.0f;
+        in.ego[3] = -2.0f;
+        in.goal_body_m[0] = 2.0f;
+        in.goal_body_m[1] = -2.0f;
+        check(mc_v0_rules_decide_with_memory(&in, &cfg, &set, &mem, &dec) == MC_V0_RULES_OK &&
+                  dec.status == MC_V0_STATUS_OK,
+              "mem_ttl_step");
+    }
+    check(mem.count == 1u && dec.answers[1].selected != MC_V0_CLEAR_SECTOR_RIGHT,
+          "mem_tick32_still_active");
+
+    fill_floor_frame(&in, &cfg);
+    in.tick = 33u;
+    in.time_s = 33.0 * cfg.dt;
+    in.tof_sample_tick = 33u;
+    in.ego_sample_tick = 33u;
+    in.ego[2] = 2.0f;
+    in.ego[3] = -2.0f;
+    in.goal_body_m[0] = 2.0f;
+    in.goal_body_m[1] = -2.0f;
+    check(mc_v0_rules_decide_with_memory(&in, &cfg, &set, &mem, &dec) == MC_V0_RULES_OK &&
+              dec.status == MC_V0_STATUS_OK && mem.count == 0u &&
+              dec.answers[1].selected == MC_V0_CLEAR_SECTOR_RIGHT,
+          "mem_tick33_expired_allows_right");
+}
+
 int main(void) {
     qemu_puts("[QEMU-M55] Starting Cortex-M55 hard-float reference suite...\n");
     test_codec_and_golden();
@@ -913,6 +1029,7 @@ int main(void) {
     test_math_heads_and_assembly();
     test_rules_engine();
     test_host_action_wire_consumer();
+    test_rules_flank_memory();
     if (g_failures == 0) {
         qemu_puts("[QEMU-M55] ALL CHECKS PASSED\n");
         return 0;

@@ -31,14 +31,16 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§484 (2026-12-10) for the whole-repository review,
+Read [REVIEW.md][review] §474-§485 (2026-12-10) for the whole-repository review,
 cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 swept-trajectory diagnostic rules upgrade (`aec1822`), expanded
 QEMU/fuzz/wire-safety suites (`00e7267`), ISO C11 no-HAL rules engine + host
 wire-safety consumer (`firmware/micro_classifier_rules.c`), Python/C11
-stress-test matrix (`86bff60`), and noise-aware floor-band + delayed-odometry
-blind-spot hardening (`43/48` stress episodes passing, 0 wire/action mismatches
-across 7,913 ticks). Historical checkpoints §§1-473 are indexed through the
+stress-test matrix (`86bff60`), noise-aware floor-band + delayed-odometry
+blind-spot hardening (`58e3060`), and optional caller-owned flank obstacle
+memory (`RuleMemory` / `mc_v0_rules_memory`: `92/96` 2-seed stress episodes
+passing, `1` collision across 96 episodes, 0 wire/action mismatches across
+15,816 ticks). Historical checkpoints §§1-473 are indexed through the
 [REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
@@ -52,7 +54,7 @@ across 7,913 ticks). Historical checkpoints §§1-473 are indexed through the
 2. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
    licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
    and deferred learned/D4/SC18 work.
-3. Cloud verification workbench: `ci.yml` runs fast core tests (1,285 tests),
+3. Cloud verification workbench: `ci.yml` runs fast core tests (1,295 tests),
    GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (36 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on

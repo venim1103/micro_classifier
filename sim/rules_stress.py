@@ -18,6 +18,7 @@ from interface.native_verify import (
     CHostAction,
     CRulesConfig,
     CRulesInput,
+    CRulesMemory,
     CRulesSettings,
     build_native,
     native_frame,
@@ -31,7 +32,7 @@ from interface.protocol import (
     encode_state,
 )
 from sim.rover import Config, RoverEnv, make_scenario, state_from_observation
-from sim.rules import RuleSettings, decide, host_action
+from sim.rules import RuleMemory, RuleSettings, decide, host_action
 
 SCENES = ("clear", "obstacle", "corridor", "slalom")
 
@@ -206,17 +207,33 @@ def c_rules_input(observation: dict) -> CRulesInput:
     return c_in
 
 
-def c_decide_frame(codec, observation: dict, config: Config, settings: RuleSettings) -> bytes:
+def c_decide_frame(
+    codec,
+    observation: dict,
+    config: Config,
+    settings: RuleSettings,
+    *,
+    memory: CRulesMemory | None = None,
+) -> bytes:
     c_in = c_rules_input(observation)
     c_cfg = c_rules_config(config)
     c_set = c_rules_settings(settings)
     c_dec = CDecision()
-    rc = codec.mc_v0_rules_decide(
-        ctypes.byref(c_in),
-        ctypes.byref(c_cfg),
-        ctypes.byref(c_set),
-        ctypes.byref(c_dec),
-    )
+    if memory is None:
+        rc = codec.mc_v0_rules_decide(
+            ctypes.byref(c_in),
+            ctypes.byref(c_cfg),
+            ctypes.byref(c_set),
+            ctypes.byref(c_dec),
+        )
+    else:
+        rc = codec.mc_v0_rules_decide_with_memory(
+            ctypes.byref(c_in),
+            ctypes.byref(c_cfg),
+            ctypes.byref(c_set),
+            ctypes.byref(memory),
+            ctypes.byref(c_dec),
+        )
     if rc != 0:
         raise RuntimeError(f"mc_v0_rules_decide returned error code {rc}")
     return native_frame(codec, c_dec)
@@ -277,6 +294,7 @@ def run_stress_episode(
     seed: int,
     *,
     check_reference: bool = False,
+    use_memory: bool = False,
 ) -> dict:
     """Run one closed-loop episode checking Python vs C11 parity on every tick."""
     evaluate_synthetic = None
@@ -289,6 +307,11 @@ def run_stress_episode(
     settings = profile.settings
     env = RoverEnv(config, make_scenario(scene, seed=seed))
     observation, info = env.reset(seed=seed)
+
+    py_memory = RuleMemory() if use_memory else None
+    c_memory = CRulesMemory() if use_memory else None
+    if c_memory is not None:
+        codec.mc_v0_rules_memory_reset(ctypes.byref(c_memory))
 
     statuses = {status.name: 0 for status in Status}
     wire_mismatches = 0
@@ -309,9 +332,13 @@ def run_stress_episode(
         )
         module_input["goal_body_m"] = module_input["ego"][2:].copy()
 
-        py_dec = decide(module_input, config=config, settings=settings)
+        py_dec = decide(
+            module_input, config=config, settings=settings, memory=py_memory
+        )
         py_frame = encode_decision(py_dec)
-        c_frame = c_decide_frame(codec, module_input, config, settings)
+        c_frame = c_decide_frame(
+            codec, module_input, config, settings, memory=c_memory
+        )
 
         if c_frame != py_frame:
             wire_mismatches += 1
@@ -402,6 +429,7 @@ def run_stress_matrix(
     scenes: tuple[str, ...] = SCENES,
     seeds: tuple[int, ...] = (20261020,),
     check_reference: bool = False,
+    use_memory: bool = False,
     codec=None,
 ) -> dict:
     """Execute the Python-vs-C11 stress matrix and aggregate per-profile summaries."""
@@ -423,6 +451,7 @@ def run_stress_matrix(
                         scene,
                         seed,
                         check_reference=check_reference,
+                        use_memory=use_memory,
                     )
                     episodes.append(ep)
                     prof_eps.append(ep)
@@ -491,6 +520,7 @@ def run_stress_matrix(
             "synthetic_only": True,
             "c11_parity_checked": True,
             "reference_checked": bool(check_reference),
+            "use_memory": bool(use_memory),
             "training_approved": False,
             "real_input_qualified": False,
             "safety_qualified": False,
@@ -506,10 +536,12 @@ def run_stress_matrix(
 
 def format_markdown_table(report: dict) -> str:
     check_ref = report["scope"]["reference_checked"]
+    use_mem = report["scope"].get("use_memory", False)
     ref_hdr = " | False Clear" if check_ref else ""
     ref_sep = " | ---: " if check_ref else ""
+    mem_tag = ", flank_memory=on" if use_mem else ""
     lines = [
-        f"### Python & C11 Rules Stress-Test Matrix (seeds={report['seeds']})",
+        f"### Python & C11 Rules Stress-Test Matrix (seeds={report['seeds']}{mem_tag})",
         "",
         "_Quarantined synthetic simulation stress diagnostics only — not physical VL53L8CX evidence or Q0-Q4 qualification._",
         "",
@@ -565,6 +597,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Compare OK ticks against synthetic geometric reference (slower)",
     )
+    parser.add_argument(
+        "--use-memory",
+        action="store_true",
+        help="Enable caller-owned RuleMemory / mc_v0_rules_memory flank tracking",
+    )
     parser.add_argument("--output", type=Path, help="Optional JSON report output path")
     parser.add_argument("--markdown", type=Path, help="Optional Markdown summary path")
     args = parser.parse_args(argv)
@@ -585,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
         profiles=selected,
         seeds=seeds,
         check_reference=args.reference_check,
+        use_memory=args.use_memory,
     )
     markdown = format_markdown_table(report)
     print(markdown)

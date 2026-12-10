@@ -8,6 +8,7 @@ from interface.native_verify import build_native
 from sim.rover import Config
 from sim.rules import RuleSettings
 from sim.rules_stress import (
+    PROFILES_BY_NAME,
     SCENES,
     STRESS_PROFILES,
     StressProfile,
@@ -121,3 +122,44 @@ def test_stress_matrix_report_schema_and_diagnostic_ledger(
     assert "| `combined_harsh` |" in table
     with capsys.disabled():
         print("\n" + table)
+
+
+def test_stress_matrix_with_flank_memory_parity_and_baseline_slalom_gain(
+    native_stress_codec, capsys
+):
+    report = run_stress_matrix(
+        profiles=STRESS_PROFILES,
+        scenes=SCENES,
+        seeds=(20261020, 20261021),
+        check_reference=False,
+        use_memory=True,
+        codec=native_stress_codec,
+    )
+    assert report["scope"]["use_memory"] is True
+    assert report["totals"]["wire_mismatches"] == 0
+    assert report["totals"]["action_mismatches"] == 0
+    assert report["totals"]["max_action_abs_err"] <= 1e-12
+
+    baseline_ref = run_stress_episode(
+        native_stress_codec,
+        PROFILES_BY_NAME["baseline"],
+        "slalom",
+        20261021,
+        check_reference=True,
+        use_memory=True,
+    )
+    assert baseline_ref["wire_mismatches"] == 0
+    assert baseline_ref["action_mismatches"] == 0
+    assert baseline_ref["success"] is True
+    assert baseline_ref["collision"] is False
+    assert baseline_ref["min_clearance_m"] > 0.01
+
+    table = format_markdown_table(report)
+    with capsys.disabled():
+        print("\n" + table)
+        print(
+            "baseline slalom:20261021 (flank_memory=on): "
+            f"ticks={baseline_ref['ticks']} "
+            f"min_clr={baseline_ref['min_clearance_m']:.4f} "
+            f"false_clear={baseline_ref['heuristic_false_clear_vs_reference']}"
+        )

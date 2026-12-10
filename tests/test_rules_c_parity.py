@@ -12,6 +12,7 @@ from interface.native_verify import (
     CHostAction,
     CRulesConfig,
     CRulesInput,
+    CRulesMemory,
     CRulesSettings,
     build_native,
     native_frame,
@@ -28,7 +29,7 @@ from interface.protocol import (
     encode_state,
 )
 from sim.rover import Config, RoverEnv, make_scenario, state_from_observation
-from sim.rules import RuleSettings, decide, host_action
+from sim.rules import RuleMemory, RuleSettings, decide, host_action
 
 
 @pytest.fixture(scope="module")
@@ -509,3 +510,150 @@ def test_c_rules_rejects_invalid_arguments_without_mutating_output(native_rules)
         != 0
     )
     assert c_dec.sequence == 0xDEADBEEF
+
+
+@pytest.mark.parametrize("scene", ["clear", "obstacle", "corridor", "slalom"])
+@pytest.mark.parametrize("seed", [20261020, 20261021])
+def test_c_rules_flank_memory_closed_loop_matches_python_every_tick(
+    native_rules, scene, seed
+):
+    config = Config()
+    settings = RuleSettings()
+    env = RoverEnv(config, make_scenario(scene, seed=seed))
+    observation, _ = env.reset(seed=seed)
+
+    py_mem = RuleMemory()
+    c_mem = CRulesMemory()
+    native_rules.mc_v0_rules_memory_reset(ctypes.byref(c_mem))
+
+    done = False
+    ticks = 0
+    while not done:
+        state_frame = encode_state(state_from_observation(observation))
+        py_dec = decide(observation, config=config, settings=settings, memory=py_mem)
+        py_frame = encode_decision(py_dec)
+
+        c_in = _to_c_input(observation)
+        c_cfg = _to_c_config(config)
+        c_set = _to_c_settings(settings)
+        c_dec = CDecision()
+        rc = native_rules.mc_v0_rules_decide_with_memory(
+            ctypes.byref(c_in),
+            ctypes.byref(c_cfg),
+            ctypes.byref(c_set),
+            ctypes.byref(c_mem),
+            ctypes.byref(c_dec),
+        )
+        assert rc == 0
+        c_frame = native_frame(native_rules, c_dec)
+
+        assert c_frame == py_frame, (
+            f"{scene} seed={seed} tick={ticks}: "
+            f"py={decode_decision(py_frame)} c={decode_decision(c_frame)}"
+        )
+        assert int(c_mem.initialized) == int(py_mem.initialized)
+        assert int(c_mem.count) == py_mem.count
+        assert int(c_mem.last_tick) == py_mem.last_tick
+        assert int(c_mem.last_ref_tick) == py_mem.last_ref_tick
+        for idx in range(py_mem.count):
+            assert int(c_mem.last_seen_tick[idx]) == py_mem.last_seen_tick[idx]
+            assert c_mem.x[idx] == pytest.approx(py_mem.x[idx], rel=0.0, abs=1e-12)
+            assert c_mem.y[idx] == pytest.approx(py_mem.y[idx], rel=0.0, abs=1e-12)
+
+        py_action = host_action(state_frame, py_frame, config=config, settings=settings)
+        c_action, _ = _c_host_action(
+            native_rules, state_frame, c_frame, config, settings
+        )
+        np.testing.assert_allclose(c_action, py_action, rtol=0.0, atol=1e-12)
+        observation, _, terminated, truncated, info = env.step(c_action)
+        done = terminated or truncated
+        ticks += 1
+
+    assert info["collision"] is False
+    assert info["timeout"] is False
+    assert info["success"] is True
+
+
+def test_c_rules_memory_non_mutation_on_reject_and_reset_on_nonmonotonic_tick(
+    native_rules,
+):
+    config = Config(noise_std=0, dropout=0, latency_ticks=0)
+    settings = RuleSettings()
+    obs, _ = RoverEnv(config, make_scenario("obstacle", seed=20261020)).reset(
+        seed=20261020
+    )
+    obs["tof_valid"][3, 7] = True
+    obs["tof_m"][3, 7] = 0.35
+
+    py_mem = RuleMemory()
+    c_mem = CRulesMemory()
+    native_rules.mc_v0_rules_memory_reset(ctypes.byref(c_mem))
+
+    py_dec = decide(obs, config=config, settings=settings, memory=py_mem)
+    c_in = _to_c_input(obs)
+    c_cfg = _to_c_config(config)
+    c_set = _to_c_settings(settings)
+    c_dec = CDecision()
+    assert (
+        native_rules.mc_v0_rules_decide_with_memory(
+            ctypes.byref(c_in),
+            ctypes.byref(c_cfg),
+            ctypes.byref(c_set),
+            ctypes.byref(c_mem),
+            ctypes.byref(c_dec),
+        )
+        == 0
+    )
+    assert py_dec.status == Status.OK
+    assert py_mem.count > 0
+    assert int(c_mem.count) == py_mem.count
+    saved_count = py_mem.count
+
+    # Rejected (NaN) frame must leave both Python and C memories untouched.
+    bad_obs = dict(obs)
+    bad_obs["tick"] = 1
+    bad_obs["time_s"] = 0.05
+    bad_obs["tof_sample_tick"] = 1
+    bad_obs["ego"] = obs["ego"].copy()
+    bad_obs["ego"][0] = np.float32("nan")
+    bad_dec = decide(bad_obs, config=config, settings=settings, memory=py_mem)
+    assert bad_dec.status == Status.REJECT_OUT_OF_DOMAIN
+    c_bad_in = _to_c_input(bad_obs)
+    assert (
+        native_rules.mc_v0_rules_decide_with_memory(
+            ctypes.byref(c_bad_in),
+            ctypes.byref(c_cfg),
+            ctypes.byref(c_set),
+            ctypes.byref(c_mem),
+            ctypes.byref(c_dec),
+        )
+        == 0
+    )
+    assert c_dec.status == Status.REJECT_OUT_OF_DOMAIN
+    assert py_mem.count == saved_count and py_mem.last_tick == 0
+    assert int(c_mem.count) == saved_count and int(c_mem.last_tick) == 0
+
+    # Non-monotonic tick (tick == 0 again) resets memory before evaluating.
+    clean_obs, _ = RoverEnv(config, make_scenario("clear", seed=20261020)).reset(
+        seed=20261020
+    )
+    py_frame = encode_decision(
+        decide(clean_obs, config=config, settings=settings, memory=py_mem)
+    )
+    c_clean_in = _to_c_input(clean_obs)
+    assert (
+        native_rules.mc_v0_rules_decide_with_memory(
+            ctypes.byref(c_clean_in),
+            ctypes.byref(c_cfg),
+            ctypes.byref(c_set),
+            ctypes.byref(c_mem),
+            ctypes.byref(c_dec),
+        )
+        == 0
+    )
+    assert native_frame(native_rules, c_dec) == py_frame
+    assert py_mem.count == 0 and int(c_mem.count) == 0
+
+    # Type check on Python decide(..., memory=...)
+    with pytest.raises(TypeError, match="RuleMemory"):
+        decide(clean_obs, config=config, settings=settings, memory="invalid")

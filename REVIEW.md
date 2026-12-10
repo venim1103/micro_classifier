@@ -1315,6 +1315,95 @@ in Python (`sim/rules.py`) and ISO C11 (`firmware/micro_classifier_rules.c`):
   response, STM32N6570-DK board validation, or Q0-Q4 qualification is claimed.
   All qualification and admission flags remain false.
 
+## 485. Caller-Owned Flank Obstacle Memory (`RuleMemory` / `mc_v0_rules_memory`) (2026-12-10)
+
+Full `main` CI (`#48605456636` on `58e3060`) passed all 5 jobs after rerunning
+the timed-out QEMU `apt` job (**6,802 total tests**: 1,285 fast core + 5,517
+`tests/test_sim.py`, 36-object Cortex-M55 audit, QEMU `mps3-an547` PASS at
+`-O2`/`-Os`). Cloud Lab 2-seed stateless stress run `#48610212324` (`96`
+episodes, `15,559` ticks, `--reference-check`) achieved `82/96` successes, `10`
+collisions, `4` timeouts, `125` geometric-reference false clears, and `0`
+wire/action mismatches, while exposing `slalom:20261021` grazing at `0.0016 m`
+with `3` false clears (`t = 69, 71, 77`). A diagnostic trace (`#48633371660`,
+`dda8502`, temporary trace discarded) confirmed stateless 8-tick (`0.40 s`)
+history amnesia on `obs0` after it rotated past `±22.5°`, allowing `obs1`
+avoidance kicks to turn left into the forgotten flank obstacle.
+
+Implemented an optional, caller-owned, fixed-capacity body-frame flank obstacle
+memory identically in Python (`sim/rules.py`) and strict ISO C11
+(`firmware/include/micro_classifier_rules.h`,
+`firmware/micro_classifier_rules.c`) with zero heap allocation and zero dynamic
+stack:
+
+- **C11 & Python API (`mc_v0_rules_memory` / `RuleMemory`):**
+  - Fixed capacity `MC_V0_RULES_MEMORY_CAPACITY = 32` points (`~656 B` static
+    struct), TTL `MC_V0_RULES_MEMORY_TTL_TICKS = 32` (`1.6 s`), max range
+    `min(max_range, 1.6 m)`, rear cutoff `x >= -0.60 m`, and `0.08 m` spatial
+    deduplication with deterministic oldest-then-farthest eviction.
+  - Added `mc_v0_rules_memory_reset()` and `mc_v0_rules_decide_with_memory()`
+    in C11, plus `RuleMemory` and optional `memory=None` on `decide()` and
+    `wire_step()` in Python. Existing stateless `mc_v0_rules_decide()` /
+    `decide()` behavior is unchanged (`memory == NULL` / `None`).
+  - Each `Status.OK` tick propagates retained points from `last_ref_tick` to
+    `ref_tick` via `integrate_pose()` (using `history_ego` with `ego_lag_ticks`
+    alignment, or single-step `ego` when history is absent), prunes expired /
+    out-of-bounds / re-entered-FOV (`|bearing| <= fov/2 - 1e-6`) points so live
+    ToF supersedes memory, checks retained points during swept-polyline
+    evaluation, and ingests current + blind-spot obstacle points with true
+    capture ticks. Rejected frames (`STALE` / `OOD`) and invalid arguments do
+    not mutate memory; non-monotonic ticks reset memory cleanly.
+- **Bindings, harness & workflow updates (`interface/native_verify.py`,
+  `sim/rules_stress.py`, `.github/workflows/lab.yml`):**
+  - Bound `CRulesMemory`, `mc_v0_rules_memory_reset`, and
+    `mc_v0_rules_decide_with_memory` in `interface/native_verify.py`.
+  - Added `--use-memory` / `use_memory` support to `sim/rules_stress.py` and
+    Cloud Lab `rules-stress-matrix` (`default: true`).
+- **Verification & 2-seed stress-matrix delta (`#48650153993` on `mcp-ci-test`
+  @ `633069a`, 96 episodes, `seeds=[20261020, 20261021]`):**
+  - All 4 active jobs passed: `Detect Scope`, `Lint, C/Arm & Fast Core Tests`
+    (Ruff & `git diff --check` clean; **1,295 passed + 1 expected QDQ xfail in
+    276.16 s**), `C Static Analysis & Cortex-M55 Build Audit` (GCC `-fanalyzer`,
+    Clang C11 `-Wshadow -pedantic -Werror`, 36 objects, zero dynamic stack), and
+    `Cortex-M55 Linked Execution (QEMU mps3-an547)` (`-O2` & `-Os` PASS,
+    including new `test_rules_flank_memory()` covering post-8-tick retention at
+    tick 12, stateless control, NaN non-mutation, and exact TTL expiry at tick
+    32 vs 33).
+  - **2-seed stress comparison (Stateless `#48610212324` → Flank Memory
+    `#48650153993`, `15,816` ticks):**
+    - Totals: **success `82/96 → 92/96`**, **collisions `10 → 1`** (`11/12`
+      profiles at `0` collisions; only `latency_extreme` `obstacle:20261020`
+      remains), **timeouts `4 → 3`**, **0 wire mismatches, 0 action mismatches**
+      (`max_action_abs_err = 1.11e-16`), and exact Python-vs-C internal memory
+      state parity on every tick (`tests/test_rules_c_parity.py`).
+    - `baseline` `slalom:20261021`: `min_clr` **`0.0016 m → 0.1538 m`**,
+      `false_clear` **`3 → 0`**, `ticks` **`181 → 173`**.
+    - Profile gains: `baseline` `8/8` (`min_clr 0.002 → 0.147 m`),
+      `noise_elevated` `6/8 → 8/8` (`0.018 → 0.185 m`), `noise_extreme`
+      `6/8 → 7/8` (`0.048 → 0.198 m`), `latency_extreme` `5/8 (3C) → 7/8 (1C)`,
+      `odom_pos_error` `7/8 (1C) → 8/8 (0C, 0.159 m)`, `odom_heading_error`
+      `7/8 (1C) → 8/8 (0C, 0.097 m)`, `odom_delayed` `6/8 (2C) → 8/8 (0C,
+      0.067 m)`, `combined_moderate` `7/8 (1C) → 8/8 (0C, 0.121 m)`,
+      `combined_harsh` `6/8 (2C, 0T) → 6/8 (0C, 2T, 0.062 m)`.
+- **Cortex-M55 footprint & QEMU (`#48650153993` @ `633069a`):**
+  - `firmware/micro_classifier_rules.c`: `-O2` `.text = 11,644 B` (`+2,312 B`),
+    `.rodata = 3 B`, max function stack `1,064 B` (`+40 B`), dynamic stack
+    `none`; `-Os` `.text = 10,004 B` (`+1,664 B`), `.rodata = 3 B`, max function
+    stack `1,032 B` (`+40 B`), dynamic stack `none`.
+  - Linked QEMU `mps3-an547` test ELF (all 6 `firmware/*.c` + startup/runner +
+    `libm`/`libc`): `-O2` `39,984 B` text / `296 B` data / `16,408 B` bss;
+    `-Os` `37,264 B` text / `296 B` data / `16,408 B` bss — both `ALL CHECKS
+    PASSED`.
+- **Failed runs retained (`mcp-ci-test`):**
+  - `#48632081632` (`6f58a98`): temporary diagnostic trace failed Ruff `I001`;
+    fixed in `#48633371660` (`dda8502`, PASS) and discarded.
+  - `#48648690895` (`0944946`): attempt 1 passed build audit & QEMU (`-O2`/`-Os`)
+    but hit transient Ubuntu `apt` mirror miss on fast-core job; rerun attempt 2
+    caught 1 Ruff `I001` blank-line error in `sim/rules.py`, fixed in `633069a`.
+- **Evidence limits:** All stress tests, flank-memory parity checks, and QEMU
+  Cortex-M55 runs remain quarantined synthetic simulation diagnostics; no
+  physical VL53L8CX response, STM32N6570-DK board validation, or Q0-Q4
+  qualification is claimed. All qualification and admission flags remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

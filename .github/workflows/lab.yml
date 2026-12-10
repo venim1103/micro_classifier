@@ -30,6 +30,11 @@ on:
         required: false
         type: boolean
         default: false
+      use_memory:
+        description: "Enable caller-owned RuleMemory / mc_v0_rules_memory for rules-stress-matrix"
+        required: false
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -147,10 +152,16 @@ jobs:
       - name: Run Python & C11 rules stress-test matrix
         env:
           LAB_SEEDS: ${{ inputs.seeds }}
+          LAB_USE_MEMORY: ${{ inputs.use_memory }}
         run: |
+          MEM_FLAG=""
+          if [ "${LAB_USE_MEMORY}" = "true" ]; then
+            MEM_FLAG="--use-memory"
+          fi
           python -m sim.rules_stress \
             --seeds "${LAB_SEEDS}" \
             --reference-check \
+            ${MEM_FLAG} \
             --output /tmp/lab-stress/report.json \
             --markdown /tmp/lab-stress/summary.md
           cat /tmp/lab-stress/summary.md >> "$GITHUB_STEP_SUMMARY"

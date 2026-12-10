@@ -31,17 +31,19 @@ The host's own controller keeps actuation, inner loops, interlocks, and fail-saf
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§485 (2026-12-10) for the whole-repository review,
+Read [REVIEW.md][review] §474-§486 (2026-12-10) for the whole-repository review,
 cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 swept-trajectory diagnostic rules upgrade (`aec1822`), expanded
 QEMU/fuzz/wire-safety suites (`00e7267`), ISO C11 no-HAL rules engine + host
 wire-safety consumer (`firmware/micro_classifier_rules.c`), Python/C11
 stress-test matrix (`86bff60`), noise-aware floor-band + delayed-odometry
-blind-spot hardening (`58e3060`), and optional caller-owned flank obstacle
-memory (`RuleMemory` / `mc_v0_rules_memory`: `92/96` 2-seed stress episodes
+blind-spot hardening (`58e3060`), optional caller-owned flank obstacle memory
+(`0b2a20f`: `RuleMemory` / `mc_v0_rules_memory`, `92/96` 2-seed stress episodes
 passing, `1` collision across 96 episodes, 0 wire/action mismatches across
-15,816 ticks). Historical checkpoints §§1-473 are indexed through the
-[REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
+15,816 ticks), and Cortex-M55 `.text`/stack optimization (`-904 B` text /
+`-328 B` max stack at `-O2`, `-344 B` text / `-304 B` max stack at `-Os`).
+Historical checkpoints §§1-473 are indexed through the [REVIEW.md][review]
+Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 

@@ -264,6 +264,56 @@ jobs:
             --work-dir /tmp/lab-audit/work \
             --assembly-reference
 
+      - name: Publish Cortex-M55 rules per-function breakdown
+        run: |
+          python - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          report = json.loads(Path("/tmp/lab-audit/report.json").read_text())
+          lines = ["### Cortex-M55 `firmware/micro_classifier_rules.c` Breakdown"]
+          for obj in report["objects"]:
+              if obj["target"] != "arm" or obj["source"] != "firmware/micro_classifier_rules.c":
+                  continue
+              if obj["optimization"] not in ("-O2", "-Os"):
+                  continue
+              sec_str = ", ".join(
+                  f"`{s['name']}`={s['bytes']}" for s in obj["sections"] if s["bytes"] > 0
+              )
+              lines.extend(
+                  [
+                      "",
+                      f"#### `{obj['optimization']}` — Sections: {sec_str}",
+                      "",
+                      "| Function (`.su`) | Stack (B) | Qualifier |",
+                      "| --- | ---: | --- |",
+                  ]
+              )
+              for row in sorted(obj["stack_usage"], key=lambda r: (-r["bytes"], r["function"])):
+                  lines.append(f"| `{row['function']}` | {row['bytes']} | {row['qualifier']} |")
+              nm_out = subprocess.check_output(
+                  [
+                      "arm-none-eabi-nm",
+                      "--print-size",
+                      "--size-sort",
+                      "--reverse-sort",
+                      "--radix=d",
+                      str(Path(obj["artifact_directory"]) / "reference.o"),
+                  ],
+                  text=True,
+              )
+              lines.extend(["", "| Symbol (`nm`) | Type | Size (B) |", "| --- | --- | ---: |"])
+              for nm_line in nm_out.splitlines():
+                  parts = nm_line.split()
+                  if len(parts) == 4 and parts[2] in ("t", "T", "r", "R", "d", "D", "b", "B"):
+                      lines.append(f"| `{parts[3]}` | `{parts[2]}` | {int(parts[1])} |")
+          summary = "\n".join(lines) + "\n"
+          print(summary)
+          with open(Path(__import__("os").environ["GITHUB_STEP_SUMMARY"]), "a") as fh:
+              fh.write(summary)
+          PY
+
       - uses: actions/upload-artifact@v4
         with:
           name: c-build-audit-report

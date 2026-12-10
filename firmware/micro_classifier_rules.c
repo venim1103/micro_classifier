@@ -17,6 +17,15 @@ _Static_assert(MC_V0_RULES_GRID_SIDE == 8 && MC_V0_RULES_GRID_CELLS == 64 &&
                MC_V0_RULES_HISTORY_TICKS == 8,
                "Rules reference requires 8x8 ToF grid and 8 history ticks");
 
+#if defined(__GNUC__) || defined(__clang__)
+#define MC_NOINLINE __attribute__((noinline))
+#else
+#define MC_NOINLINE
+#endif
+
+#define MC_V0_RULES_HISTORY_SLOTS (MC_V0_RULES_HISTORY_TICKS - UINT32_C(1))
+#define MC_V0_RULES_POLYLINE_BATCH_CAP UINT32_C(9)
+
 static const double k_pi = 3.14159265358979323846;
 static const double k_two_pi = 6.28318530717958647692;
 static const double k_step_cap = 0.05;
@@ -36,20 +45,20 @@ typedef struct {
     double reg_y;
     double reg_cos;
     double reg_sin;
-    double rel_x[MC_V0_RULES_HISTORY_TICKS];
-    double rel_y[MC_V0_RULES_HISTORY_TICKS];
-    double rel_cos[MC_V0_RULES_HISTORY_TICKS];
-    double rel_sin[MC_V0_RULES_HISTORY_TICKS];
+    double rel_x[MC_V0_RULES_HISTORY_SLOTS];
+    double rel_y[MC_V0_RULES_HISTORY_SLOTS];
+    double rel_cos[MC_V0_RULES_HISTORY_SLOTS];
+    double rel_sin[MC_V0_RULES_HISTORY_SLOTS];
     uint64_t current_obs_mask;
-    uint64_t blindspot_mask[MC_V0_RULES_HISTORY_TICKS];
+    uint64_t blindspot_mask[MC_V0_RULES_HISTORY_SLOTS];
     const mc_v0_rules_memory *memory;
-    uint8_t capture_slot[MC_V0_RULES_HISTORY_TICKS];
+    uint8_t capture_slot[MC_V0_RULES_HISTORY_SLOTS];
     uint8_t registered_mode;
 } obstacle_ctx;
 
 typedef struct {
-    double px[33];
-    double py[33];
+    double px[MC_V0_RULES_POLYLINE_BATCH_CAP];
+    double py[MC_V0_RULES_POLYLINE_BATCH_CAP];
     size_t count;
 } polyline_batch;
 
@@ -80,8 +89,8 @@ static double wrap_angle(double angle) {
     return wrapped - k_pi;
 }
 
-static void integrate_pose(double *x, double *y, double *yaw,
-                           double speed, double turn_rate, double seconds) {
+static MC_NOINLINE void integrate_pose(double *x, double *y, double *yaw,
+                                       double speed, double turn_rate, double seconds) {
     double angle = turn_rate * seconds;
     double half_angle = angle * 0.5;
     double midpoint = *yaw + half_angle;
@@ -96,6 +105,31 @@ static double stopping_envelope_m(double speed, double age_s,
                                   const mc_v0_rules_config *config) {
     return config->radius + speed * (age_s + config->dt) +
            (speed * speed) / (2.0 * config->acceleration);
+}
+
+static size_t pop_lsb_cell(uint64_t *mask) {
+    uint64_t m = *mask;
+    uint32_t lo = (uint32_t)m;
+    size_t cell = 0u;
+    uint32_t v = lo;
+    if (lo == 0u) {
+        cell = 32u;
+        v = (uint32_t)(m >> 32u);
+    }
+    while (v != 0u && (v & 1u) == 0u) {
+        v >>= 1u;
+        ++cell;
+    }
+    *mask = m & (m - UINT64_C(1));
+    return cell;
+}
+
+static void transform_2d(double x, double y, double px, double py,
+                         double rc, double rs, double *ox, double *oy) {
+    double dx = x - px;
+    double dy = y - py;
+    *ox = dx * rc + dy * rs;
+    *oy = -dx * rs + dy * rc;
 }
 
 static void build_ray_lut(const mc_v0_rules_config *config, ray_lut *lut) {
@@ -118,6 +152,19 @@ static void ray_direction(const ray_lut *lut, size_t row, size_t col,
     *rx = lut->pitch_cos * fwd + lut->pitch_sin * up;
     *ry = left;
     *rz = -lut->pitch_sin * fwd + lut->pitch_cos * up;
+}
+
+static void cell_to_xy(const ray_lut *lut, size_t cell, float range_f,
+                       double *ox, double *oy) {
+    size_t row = cell / MC_V0_RULES_GRID_SIDE;
+    size_t col = cell % MC_V0_RULES_GRID_SIDE;
+    double fwd = lut->cos_a[row] * lut->cos_a[col];
+    double left = lut->cos_a[row] * lut->sin_a[col];
+    double up = lut->sin_a[row];
+    double drx = lut->pitch_cos * fwd + lut->pitch_sin * up;
+    double rng = (double)range_f;
+    *ox = rng * drx;
+    *oy = rng * left;
 }
 
 static int valid_config(const mc_v0_rules_config *c) {
@@ -159,11 +206,11 @@ static int valid_settings(const mc_v0_rules_settings *s) {
     return 1;
 }
 
-static int validate_input_and_state(const mc_v0_rules_input *input,
-                                    const mc_v0_rules_config *config,
-                                    uint32_t *seq_out,
-                                    uint32_t *ts_us_out,
-                                    uint32_t *ego_age_us_out) {
+static MC_NOINLINE int validate_input_and_state(const mc_v0_rules_input *input,
+                                                const mc_v0_rules_config *config,
+                                                uint32_t *seq_out,
+                                                uint32_t *ts_us_out,
+                                                uint32_t *ego_age_us_out) {
     if (input->has_tof_sample_tick > 1u || input->has_history > 1u) {
         return 0;
     }
@@ -256,6 +303,50 @@ static int validate_input_and_state(const mc_v0_rules_input *input,
     return 1;
 }
 
+static MC_NOINLINE int validate_history_ego_base(const mc_v0_rules_input *input,
+                                                 const mc_v0_rules_config *config) {
+    uint32_t n = config->history_ticks;
+    if (!input->has_history || input->history_count != n ||
+        n == 0u || n > MC_V0_RULES_HISTORY_TICKS) {
+        return 0;
+    }
+    for (uint32_t slot = 0u; slot < n; ++slot) {
+        if (input->history_valid[slot] > 1u) {
+            return 0;
+        }
+        for (size_t k = 0u; k < 4u; ++k) {
+            if (!isfinite(input->history_ego[slot][k])) {
+                return 0;
+            }
+        }
+    }
+    if (!input->history_valid[n - 1u]) {
+        return 0;
+    }
+    for (size_t k = 0u; k < 4u; ++k) {
+        if (input->history_ego[n - 1u][k] != input->ego[k]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int history_ego_bounds_ok(const mc_v0_rules_input *input,
+                                 const mc_v0_rules_config *config,
+                                 uint32_t start_slot) {
+    uint32_t n = config->history_ticks;
+    double speed_lim = fmax(config->max_speed, (double)(float)config->max_speed);
+    double turn_lim = fmax(config->max_turn_rate, (double)(float)config->max_turn_rate);
+    for (uint32_t slot = start_slot; slot < n; ++slot) {
+        double v = (double)input->history_ego[slot][0];
+        double w = (double)input->history_ego[slot][1];
+        if (v < 0.0 || v > speed_lim || fabs(w) > turn_lim) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 static int compute_registered_motion(const mc_v0_rules_input *input,
                                      const mc_v0_rules_config *config,
                                      double *pos_x, double *pos_y, double *yaw) {
@@ -263,40 +354,18 @@ static int compute_registered_motion(const mc_v0_rules_input *input,
     uint32_t age_ticks = input->tick - input->tof_sample_tick;
     if (config->odometry_latency_ticks != 0u ||
         input->ego_sample_tick != input->tick ||
-        !input->has_history ||
-        input->history_count != n ||
         age_ticks >= n ||
-        !is_close_val(input->time_s, (double)input->tick * config->dt, 1e-6, 1e-9)) {
+        !is_close_val(input->time_s, (double)input->tick * config->dt, 1e-6, 1e-9) ||
+        !validate_history_ego_base(input, config)) {
         return 0;
-    }
-    for (uint32_t slot = 0; slot < n; ++slot) {
-        if (input->history_valid[slot] > 1u) {
-            return 0;
-        }
-        for (size_t k = 0; k < 4u; ++k) {
-            if (!isfinite(input->history_ego[slot][k])) {
-                return 0;
-            }
-        }
     }
     for (uint32_t slot = n - 1u - age_ticks; slot < n; ++slot) {
         if (!input->history_valid[slot]) {
             return 0;
         }
     }
-    for (size_t k = 0; k < 4u; ++k) {
-        if (input->history_ego[n - 1u][k] != input->ego[k]) {
-            return 0;
-        }
-    }
-    double speed_lim = fmax(config->max_speed, (double)(float)config->max_speed);
-    double turn_lim = fmax(config->max_turn_rate, (double)(float)config->max_turn_rate);
-    for (uint32_t slot = n - age_ticks; slot < n; ++slot) {
-        double v = (double)input->history_ego[slot][0];
-        double w = (double)input->history_ego[slot][1];
-        if (v < 0.0 || v > speed_lim || fabs(w) > turn_lim) {
-            return 0;
-        }
+    if (!history_ego_bounds_ok(input, config, n - age_ticks)) {
+        return 0;
     }
     double x = 0.0;
     double y = 0.0;
@@ -321,66 +390,42 @@ static double ray_floor_band(double ray_z,
     return fmax(settings->floor_band_m, noise_band);
 }
 
-static void init_blindspot_history(const mc_v0_rules_input *input,
-                                   const mc_v0_rules_config *config,
-                                   const mc_v0_rules_settings *settings,
-                                   const ray_lut *lut,
-                                   obstacle_ctx *ctx) {
+static MC_NOINLINE void init_blindspot_history(const mc_v0_rules_input *input,
+                                               const mc_v0_rules_config *config,
+                                               const mc_v0_rules_settings *settings,
+                                               const ray_lut *lut,
+                                               obstacle_ctx *ctx) {
     uint32_t n = config->history_ticks;
-    if (!input->has_history || input->history_count != n ||
-        input->ego_sample_tick > input->tick) {
+    if (input->ego_sample_tick > input->tick || !validate_history_ego_base(input, config)) {
         return;
     }
     uint32_t ego_lag_ticks = input->tick - input->ego_sample_tick;
-    for (uint32_t slot = 0; slot < n; ++slot) {
-        if (input->history_valid[slot] > 1u) {
-            return;
-        }
-        for (size_t k = 0; k < 4u; ++k) {
-            if (!isfinite(input->history_ego[slot][k])) {
-                return;
-            }
-        }
-        for (size_t cell = 0; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
+    for (uint32_t slot = 0u; slot < n; ++slot) {
+        for (size_t cell = 0u; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
             if (input->history_tof_valid[slot][cell] > 1u ||
                 !isfinite(input->history_tof_m[slot][cell])) {
                 return;
             }
         }
     }
-    if (!input->history_valid[n - 1u]) {
-        return;
-    }
-    for (size_t k = 0; k < 4u; ++k) {
-        if (input->history_ego[n - 1u][k] != input->ego[k]) {
-            return;
-        }
-    }
-    for (size_t cell = 0; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
+    for (size_t cell = 0u; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
         if (input->history_tof_m[n - 1u][cell] != input->tof_m[cell] ||
             input->history_tof_valid[n - 1u][cell] != input->tof_valid[cell]) {
             return;
         }
     }
-    double speed_lim = fmax(config->max_speed, (double)(float)config->max_speed);
-    double turn_lim = fmax(config->max_turn_rate, (double)(float)config->max_turn_rate);
     uint32_t first_valid = n;
-    for (uint32_t slot = 0; slot < n; ++slot) {
+    for (uint32_t slot = 0u; slot < n; ++slot) {
         if (input->history_valid[slot]) {
             if (first_valid == n) {
                 first_valid = slot;
-            }
-            double v = (double)input->history_ego[slot][0];
-            double w = (double)input->history_ego[slot][1];
-            if (v < 0.0 || v > speed_lim || fabs(w) > turn_lim) {
-                return;
             }
         } else if (first_valid != n) {
             /* Non-contiguous valid mask */
             return;
         }
     }
-    if (first_valid == n) {
+    if (first_valid == n || !history_ego_bounds_ok(input, config, first_valid)) {
         return;
     }
 
@@ -398,7 +443,7 @@ static void init_blindspot_history(const mc_v0_rules_input *input,
         return;
     }
 
-    for (uint32_t start = first_valid; start <= ref_slot; ++start) {
+    for (uint32_t start = first_valid; start < ref_slot; ++start) {
         double x = 0.0;
         double y = 0.0;
         double yaw = 0.0;
@@ -420,7 +465,7 @@ static void init_blindspot_history(const mc_v0_rules_input *input,
     for (uint32_t slot = first_valid; slot + 1u < n; ++slot) {
         if (slot > first_valid) {
             int same = 1;
-            for (size_t cell = 0; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
+            for (size_t cell = 0u; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
                 if (input->history_tof_m[slot][cell] != input->history_tof_m[slot - 1u][cell] ||
                     input->history_tof_valid[slot][cell] !=
                         input->history_tof_valid[slot - 1u][cell]) {
@@ -445,8 +490,8 @@ static void init_blindspot_history(const mc_v0_rules_input *input,
         double rc = ctx->rel_cos[cap];
         double rs = ctx->rel_sin[cap];
         uint64_t mask = 0u;
-        for (size_t row = 0; row < MC_V0_RULES_GRID_SIDE; ++row) {
-            for (size_t col = 0; col < MC_V0_RULES_GRID_SIDE; ++col) {
+        for (size_t row = 0u; row < MC_V0_RULES_GRID_SIDE; ++row) {
+            for (size_t col = 0u; col < MC_V0_RULES_GRID_SIDE; ++col) {
                 size_t cell = row * MC_V0_RULES_GRID_SIDE + col;
                 if (!input->history_tof_valid[slot][cell]) {
                     continue;
@@ -463,10 +508,9 @@ static void init_blindspot_history(const mc_v0_rules_input *input,
                 if (height <= ray_floor_band(drz, config, settings)) {
                     continue;
                 }
-                double dx = rng * drx - rx0;
-                double dy = rng * dry - ry0;
-                double in_x = dx * rc + dy * rs;
-                double in_y = -dx * rs + dy * rc;
+                double in_x = 0.0;
+                double in_y = 0.0;
+                transform_2d(rng * drx, rng * dry, rx0, ry0, rc, rs, &in_x, &in_y);
                 double bearing = atan2(in_y, in_x);
                 double dist = hypot(in_x, in_y);
                 if (fabs(bearing) > half_view - 1e-6 && dist < config->max_range) {
@@ -508,74 +552,59 @@ static int point_clears_batch(double ox, double oy, const polyline_batch *batch,
     return 1;
 }
 
-static int batch_clears_all_obstacles(const mc_v0_rules_input *input,
-                                      const mc_v0_rules_config *config,
-                                      const ray_lut *lut,
-                                      const obstacle_ctx *ctx,
-                                      const polyline_batch *batch,
-                                      double radius_sq) {
-    uint64_t mask = ctx->current_obs_mask;
+static MC_NOINLINE int mask_clears_batch(uint64_t mask,
+                                         const float *ranges,
+                                         const ray_lut *lut,
+                                         int use_transform,
+                                         double px, double py, double rc, double rs,
+                                         const polyline_batch *batch,
+                                         double radius_sq) {
     while (mask != 0u) {
-        size_t cell = 0u;
-        uint64_t tmp = mask;
-        while ((tmp & UINT64_C(1)) == 0u) {
-            tmp >>= 1u;
-            ++cell;
-        }
-        mask &= ~(UINT64_C(1) << cell);
-        size_t row = cell / MC_V0_RULES_GRID_SIDE;
-        size_t col = cell % MC_V0_RULES_GRID_SIDE;
-        double drx = 0.0;
-        double dry = 0.0;
-        double drz = 0.0;
-        ray_direction(lut, row, col, &drx, &dry, &drz);
-        double rng = (double)input->tof_m[cell];
-        double ox = rng * drx;
-        double oy = rng * dry;
-        if (ctx->registered_mode) {
-            double dx = ox - ctx->reg_x;
-            double dy = oy - ctx->reg_y;
-            ox = dx * ctx->reg_cos + dy * ctx->reg_sin;
-            oy = -dx * ctx->reg_sin + dy * ctx->reg_cos;
+        size_t cell = pop_lsb_cell(&mask);
+        double ox = 0.0;
+        double oy = 0.0;
+        cell_to_xy(lut, cell, ranges[cell], &ox, &oy);
+        if (use_transform) {
+            transform_2d(ox, oy, px, py, rc, rs, &ox, &oy);
         }
         if (!point_clears_batch(ox, oy, batch, radius_sq)) {
             return 0;
         }
     }
+    return 1;
+}
 
-    uint32_t n = config->history_ticks;
-    for (uint32_t slot = 0; slot + 1u < n; ++slot) {
+static MC_NOINLINE int batch_clears_all_obstacles(const mc_v0_rules_input *input,
+                                                  const mc_v0_rules_config *config,
+                                                  const ray_lut *lut,
+                                                  const obstacle_ctx *ctx,
+                                                  const polyline_batch *batch,
+                                                  double radius_sq) {
+    if (!mask_clears_batch(ctx->current_obs_mask, input->tof_m, lut,
+                           (int)ctx->registered_mode,
+                           ctx->reg_x, ctx->reg_y, ctx->reg_cos, ctx->reg_sin,
+                           batch, radius_sq)) {
+        return 0;
+    }
+
+    uint32_t limit = (config->history_ticks > 0u &&
+                      config->history_ticks <= MC_V0_RULES_HISTORY_TICKS)
+                         ? (config->history_ticks - 1u)
+                         : 0u;
+    for (uint32_t slot = 0u; slot < limit; ++slot) {
         uint64_t hmask = ctx->blindspot_mask[slot];
         if (hmask == 0u) {
             continue;
         }
         uint8_t cap = ctx->capture_slot[slot];
-        double rx0 = ctx->rel_x[cap];
-        double ry0 = ctx->rel_y[cap];
-        double rc = ctx->rel_cos[cap];
-        double rs = ctx->rel_sin[cap];
-        while (hmask != 0u) {
-            size_t cell = 0u;
-            uint64_t tmp = hmask;
-            while ((tmp & UINT64_C(1)) == 0u) {
-                tmp >>= 1u;
-                ++cell;
-            }
-            hmask &= ~(UINT64_C(1) << cell);
-            size_t row = cell / MC_V0_RULES_GRID_SIDE;
-            size_t col = cell % MC_V0_RULES_GRID_SIDE;
-            double drx = 0.0;
-            double dry = 0.0;
-            double drz = 0.0;
-            ray_direction(lut, row, col, &drx, &dry, &drz);
-            double rng = (double)input->history_tof_m[slot][cell];
-            double dx = rng * drx - rx0;
-            double dy = rng * dry - ry0;
-            double ox = dx * rc + dy * rs;
-            double oy = -dx * rs + dy * rc;
-            if (!point_clears_batch(ox, oy, batch, radius_sq)) {
-                return 0;
-            }
+        if (cap >= MC_V0_RULES_HISTORY_SLOTS) {
+            continue;
+        }
+        if (!mask_clears_batch(hmask, input->history_tof_m[slot], lut, 1,
+                               ctx->rel_x[cap], ctx->rel_y[cap],
+                               ctx->rel_cos[cap], ctx->rel_sin[cap],
+                               batch, radius_sq)) {
+            return 0;
         }
     }
 
@@ -593,26 +622,6 @@ static int batch_clears_all_obstacles(const mc_v0_rules_input *input,
     return 1;
 }
 
-static int push_point_and_check(polyline_batch *batch, double nx, double ny,
-                                const mc_v0_rules_input *input,
-                                const mc_v0_rules_config *config,
-                                const ray_lut *lut,
-                                const obstacle_ctx *ctx,
-                                double radius_sq) {
-    batch->px[batch->count] = nx;
-    batch->py[batch->count] = ny;
-    ++batch->count;
-    if (batch->count == 33u) {
-        if (!batch_clears_all_obstacles(input, config, lut, ctx, batch, radius_sq)) {
-            return 0;
-        }
-        batch->px[0] = nx;
-        batch->py[0] = ny;
-        batch->count = 1u;
-    }
-    return 1;
-}
-
 static size_t step_count_for(double duration) {
     double raw = ceil(duration / k_step_cap);
     if (!isfinite(raw) || raw < 1.0) {
@@ -621,17 +630,52 @@ static size_t step_count_for(double duration) {
     return (size_t)raw;
 }
 
-static int sweep_polyline_clear(const mc_v0_rules_input *input,
-                                const mc_v0_rules_config *config,
-                                const ray_lut *lut,
-                                const obstacle_ctx *ctx,
-                                double speed,
-                                double current_turn,
-                                double braking_turn,
-                                double reaction_s,
-                                double lookahead_m,
-                                double lookahead_turn_s,
-                                double clearance_radius) {
+static MC_NOINLINE int sweep_arc_phase(double *x, double *y, double *yaw, double *v,
+                                       double turn, double duration, double decel,
+                                       int *emitted, polyline_batch *batch,
+                                       const mc_v0_rules_input *input,
+                                       const mc_v0_rules_config *config,
+                                       const ray_lut *lut,
+                                       const obstacle_ctx *ctx,
+                                       double radius_sq) {
+    size_t steps = step_count_for(duration);
+    double dt = duration / (double)steps;
+    for (size_t s = 0u; s < steps; ++s) {
+        double step_v = *v;
+        if (decel > 0.0) {
+            step_v = fmax(0.0, *v - 0.5 * decel * dt);
+        }
+        integrate_pose(x, y, yaw, step_v, turn, dt);
+        if (decel > 0.0) {
+            *v = fmax(0.0, *v - decel * dt);
+        }
+        *emitted = 1;
+        batch->px[batch->count] = *x;
+        batch->py[batch->count] = *y;
+        ++batch->count;
+        if (batch->count == MC_V0_RULES_POLYLINE_BATCH_CAP) {
+            if (!batch_clears_all_obstacles(input, config, lut, ctx, batch, radius_sq)) {
+                return 0;
+            }
+            batch->px[0] = *x;
+            batch->py[0] = *y;
+            batch->count = 1u;
+        }
+    }
+    return 1;
+}
+
+static MC_NOINLINE int sweep_polyline_clear(const mc_v0_rules_input *input,
+                                            const mc_v0_rules_config *config,
+                                            const ray_lut *lut,
+                                            const obstacle_ctx *ctx,
+                                            double speed,
+                                            double current_turn,
+                                            double braking_turn,
+                                            double reaction_s,
+                                            double lookahead_m,
+                                            double lookahead_turn_s,
+                                            double clearance_radius) {
     double radius_sq = clearance_radius * clearance_radius;
     polyline_batch batch;
     batch.px[0] = 0.0;
@@ -645,14 +689,9 @@ static int sweep_polyline_clear(const mc_v0_rules_input *input,
     int emitted = 0;
 
     if (reaction_s > 0.0 && v > 0.0) {
-        size_t steps = step_count_for(reaction_s);
-        double dt = reaction_s / (double)steps;
-        for (size_t s = 0; s < steps; ++s) {
-            integrate_pose(&x, &y, &yaw, v, current_turn, dt);
-            emitted = 1;
-            if (!push_point_and_check(&batch, x, y, input, config, lut, ctx, radius_sq)) {
-                return 0;
-            }
+        if (!sweep_arc_phase(&x, &y, &yaw, &v, current_turn, reaction_s, 0.0,
+                             &emitted, &batch, input, config, lut, ctx, radius_sq)) {
+            return 0;
         }
     } else if (reaction_s > 0.0 && current_turn != 0.0) {
         yaw = wrap_angle(yaw + current_turn * reaction_s);
@@ -661,16 +700,10 @@ static int sweep_polyline_clear(const mc_v0_rules_input *input,
     if (lookahead_m <= 0.0) {
         double braking_s = v / config->acceleration;
         if (braking_s > 0.0) {
-            size_t steps = step_count_for(braking_s);
-            double dt = braking_s / (double)steps;
-            for (size_t s = 0; s < steps; ++s) {
-                double v_mid = fmax(0.0, v - 0.5 * config->acceleration * dt);
-                integrate_pose(&x, &y, &yaw, v_mid, braking_turn, dt);
-                v = fmax(0.0, v - config->acceleration * dt);
-                emitted = 1;
-                if (!push_point_and_check(&batch, x, y, input, config, lut, ctx, radius_sq)) {
-                    return 0;
-                }
+            if (!sweep_arc_phase(&x, &y, &yaw, &v, braking_turn, braking_s,
+                                 config->acceleration, &emitted, &batch,
+                                 input, config, lut, ctx, radius_sq)) {
+                return 0;
             }
         }
     } else {
@@ -678,27 +711,19 @@ static int sweep_polyline_clear(const mc_v0_rules_input *input,
         double remaining = fmax(0.0, lookahead_m - v * reaction_s);
         if (braking_turn != 0.0 && remaining > 0.0) {
             double turn_time = fmin(lookahead_turn_s, remaining / probe_speed);
-            size_t steps = step_count_for(turn_time);
-            double dt = turn_time / (double)steps;
-            for (size_t s = 0; s < steps; ++s) {
-                integrate_pose(&x, &y, &yaw, probe_speed, braking_turn, dt);
-                emitted = 1;
-                if (!push_point_and_check(&batch, x, y, input, config, lut, ctx, radius_sq)) {
-                    return 0;
-                }
+            if (!sweep_arc_phase(&x, &y, &yaw, &probe_speed, braking_turn, turn_time,
+                                 0.0, &emitted, &batch, input, config, lut, ctx,
+                                 radius_sq)) {
+                return 0;
             }
             remaining = fmax(0.0, remaining - probe_speed * turn_time);
         }
         if (remaining > 0.0) {
             double straight_time = remaining / probe_speed;
-            size_t steps = step_count_for(straight_time);
-            double dt = straight_time / (double)steps;
-            for (size_t s = 0; s < steps; ++s) {
-                integrate_pose(&x, &y, &yaw, probe_speed, 0.0, dt);
-                emitted = 1;
-                if (!push_point_and_check(&batch, x, y, input, config, lut, ctx, radius_sq)) {
-                    return 0;
-                }
+            if (!sweep_arc_phase(&x, &y, &yaw, &probe_speed, 0.0, straight_time,
+                                 0.0, &emitted, &batch, input, config, lut, ctx,
+                                 radius_sq)) {
+                return 0;
             }
         }
     }
@@ -766,46 +791,21 @@ static int history_ego_valid_for_memory(const mc_v0_rules_input *input,
                                         const mc_v0_rules_config *config,
                                         uint32_t start_slot) {
     uint32_t n = config->history_ticks;
-    if (!input->has_history || input->history_count != n || start_slot >= n) {
+    if (start_slot >= n || !validate_history_ego_base(input, config)) {
         return 0;
     }
-    for (uint32_t slot = 0u; slot < n; ++slot) {
-        if (input->history_valid[slot] > 1u) {
-            return 0;
-        }
-        for (size_t k = 0u; k < 4u; ++k) {
-            if (!isfinite(input->history_ego[slot][k])) {
-                return 0;
-            }
-        }
-    }
-    if (!input->history_valid[n - 1u]) {
-        return 0;
-    }
-    for (size_t k = 0u; k < 4u; ++k) {
-        if (input->history_ego[n - 1u][k] != input->ego[k]) {
-            return 0;
-        }
-    }
-    double speed_lim = fmax(config->max_speed, (double)(float)config->max_speed);
-    double turn_lim = fmax(config->max_turn_rate, (double)(float)config->max_turn_rate);
     for (uint32_t slot = start_slot; slot < n; ++slot) {
         if (!input->history_valid[slot]) {
             return 0;
         }
-        double v = (double)input->history_ego[slot][0];
-        double w = (double)input->history_ego[slot][1];
-        if (v < 0.0 || v > speed_lim || fabs(w) > turn_lim) {
-            return 0;
-        }
     }
-    return 1;
+    return history_ego_bounds_ok(input, config, start_slot);
 }
 
-static void memory_prepare(mc_v0_rules_memory *memory,
-                           const mc_v0_rules_input *input,
-                           const mc_v0_rules_config *config,
-                           uint32_t ref_tick) {
+static MC_NOINLINE void memory_prepare(mc_v0_rules_memory *memory,
+                                       const mc_v0_rules_input *input,
+                                       const mc_v0_rules_config *config,
+                                       uint32_t ref_tick) {
     if (memory == NULL) {
         return;
     }
@@ -875,10 +875,7 @@ static void memory_prepare(mc_v0_rules_memory *memory,
         double nx = ox;
         double ny = oy;
         if (delta_ref > 0u) {
-            double dx = ox - px;
-            double dy = oy - py;
-            nx = dx * rc + dy * rs;
-            ny = -dx * rs + dy * rc;
+            transform_2d(ox, oy, px, py, rc, rs, &nx, &ny);
         }
         double dist = hypot(nx, ny);
         double brg = atan2(ny, nx);
@@ -941,87 +938,161 @@ static void memory_insert(mc_v0_rules_memory *memory, double nx, double ny, uint
     }
 }
 
-static void memory_ingest(mc_v0_rules_memory *memory,
-                          const mc_v0_rules_input *input,
-                          const mc_v0_rules_config *config,
-                          uint32_t ref_tick,
-                          const ray_lut *lut,
-                          const obstacle_ctx *ctx) {
+static MC_NOINLINE void ingest_mask_to_memory(mc_v0_rules_memory *memory,
+                                              uint64_t mask,
+                                              const float *ranges,
+                                              const ray_lut *lut,
+                                              int use_transform,
+                                              double px, double py, double rc, double rs,
+                                              uint32_t seen_tick,
+                                              double max_mem_range) {
+    while (mask != 0u) {
+        size_t cell = pop_lsb_cell(&mask);
+        double ox = 0.0;
+        double oy = 0.0;
+        cell_to_xy(lut, cell, ranges[cell], &ox, &oy);
+        if (use_transform) {
+            transform_2d(ox, oy, px, py, rc, rs, &ox, &oy);
+        }
+        if (ox >= k_memory_min_x_m && hypot(ox, oy) < max_mem_range) {
+            memory_insert(memory, ox, oy, seen_tick);
+        }
+    }
+}
+
+static MC_NOINLINE void memory_ingest(mc_v0_rules_memory *memory,
+                                      const mc_v0_rules_input *input,
+                                      const mc_v0_rules_config *config,
+                                      uint32_t ref_tick,
+                                      const ray_lut *lut,
+                                      const obstacle_ctx *ctx) {
     if (memory == NULL) {
         return;
     }
     double max_mem_range = fmin(config->max_range, k_memory_max_range_m);
 
-    uint64_t mask = ctx->current_obs_mask;
-    while (mask != 0u) {
-        size_t cell = 0u;
-        uint64_t tmp = mask;
-        while ((tmp & UINT64_C(1)) == 0u) {
-            tmp >>= 1u;
-            ++cell;
-        }
-        mask &= ~(UINT64_C(1) << cell);
-        size_t row = cell / MC_V0_RULES_GRID_SIDE;
-        size_t col = cell % MC_V0_RULES_GRID_SIDE;
-        double drx = 0.0;
-        double dry = 0.0;
-        double drz = 0.0;
-        ray_direction(lut, row, col, &drx, &dry, &drz);
-        double rng = (double)input->tof_m[cell];
-        double ox = rng * drx;
-        double oy = rng * dry;
-        if (ctx->registered_mode) {
-            double dx = ox - ctx->reg_x;
-            double dy = oy - ctx->reg_y;
-            ox = dx * ctx->reg_cos + dy * ctx->reg_sin;
-            oy = -dx * ctx->reg_sin + dy * ctx->reg_cos;
-        }
-        if (ox >= k_memory_min_x_m && hypot(ox, oy) < max_mem_range) {
-            memory_insert(memory, ox, oy, ref_tick);
-        }
-    }
+    ingest_mask_to_memory(memory, ctx->current_obs_mask, input->tof_m, lut,
+                          (int)ctx->registered_mode,
+                          ctx->reg_x, ctx->reg_y, ctx->reg_cos, ctx->reg_sin,
+                          ref_tick, max_mem_range);
 
     uint32_t n = config->history_ticks;
-    for (uint32_t slot = 0u; slot + 1u < n; ++slot) {
+    uint32_t limit = (n > 0u && n <= MC_V0_RULES_HISTORY_TICKS) ? (n - 1u) : 0u;
+    for (uint32_t slot = 0u; slot < limit; ++slot) {
         uint64_t hmask = ctx->blindspot_mask[slot];
         if (hmask == 0u) {
             continue;
         }
         uint8_t cap = ctx->capture_slot[slot];
+        if (cap >= MC_V0_RULES_HISTORY_SLOTS) {
+            continue;
+        }
         uint32_t cap_back = (n - 1u) - (uint32_t)cap;
         uint32_t cap_tick = (input->tick >= cap_back) ? (input->tick - cap_back) : 0u;
-        double rx0 = ctx->rel_x[cap];
-        double ry0 = ctx->rel_y[cap];
-        double rc = ctx->rel_cos[cap];
-        double rs = ctx->rel_sin[cap];
-        while (hmask != 0u) {
-            size_t cell = 0u;
-            uint64_t tmp = hmask;
-            while ((tmp & UINT64_C(1)) == 0u) {
-                tmp >>= 1u;
-                ++cell;
-            }
-            hmask &= ~(UINT64_C(1) << cell);
-            size_t row = cell / MC_V0_RULES_GRID_SIDE;
-            size_t col = cell % MC_V0_RULES_GRID_SIDE;
-            double drx = 0.0;
-            double dry = 0.0;
-            double drz = 0.0;
-            ray_direction(lut, row, col, &drx, &dry, &drz);
-            double rng = (double)input->history_tof_m[slot][cell];
-            double dx = rng * drx - rx0;
-            double dy = rng * dry - ry0;
-            double ox = dx * rc + dy * rs;
-            double oy = -dx * rs + dy * rc;
-            if (ox >= k_memory_min_x_m && hypot(ox, oy) < max_mem_range) {
-                memory_insert(memory, ox, oy, cap_tick);
-            }
-        }
+        ingest_mask_to_memory(memory, hmask, input->history_tof_m[slot], lut, 1,
+                              ctx->rel_x[cap], ctx->rel_y[cap],
+                              ctx->rel_cos[cap], ctx->rel_sin[cap],
+                              cap_tick, max_mem_range);
     }
 
     memory->last_tick = input->tick;
     memory->last_ref_tick = ref_tick;
     memory->initialized = 1u;
+}
+
+static MC_NOINLINE int scan_current_frame(const mc_v0_rules_input *input,
+                                          const mc_v0_rules_config *config,
+                                          const mc_v0_rules_settings *settings,
+                                          const ray_lut *lut,
+                                          obstacle_ctx *ctx,
+                                          double sectors[3]) {
+    double columns[MC_V0_RULES_GRID_SIDE];
+    uint8_t col_supported = 0u;
+    for (size_t col = 0u; col < MC_V0_RULES_GRID_SIDE; ++col) {
+        columns[col] = config->max_range;
+    }
+
+    uint64_t supported_mask = 0u;
+    for (size_t row = 0u; row < MC_V0_RULES_GRID_SIDE; ++row) {
+        for (size_t col = 0u; col < MC_V0_RULES_GRID_SIDE; ++col) {
+            size_t cell = row * MC_V0_RULES_GRID_SIDE + col;
+            double rng = (double)input->tof_m[cell];
+            int supported = input->tof_valid[cell] && (rng > 0.0) && (rng < config->max_range);
+            if (!supported) {
+                continue;
+            }
+            supported_mask |= (UINT64_C(1) << cell);
+            col_supported |= (uint8_t)(1u << col);
+            double drx = 0.0;
+            double dry = 0.0;
+            double drz = 0.0;
+            ray_direction(lut, row, col, &drx, &dry, &drz);
+            double height = config->tof_mount_height + rng * drz;
+            double floor_band = ray_floor_band(drz, config, settings);
+            if (height < -floor_band) {
+                return 0;
+            }
+            if (height > floor_band) {
+                ctx->current_obs_mask |= (UINT64_C(1) << cell);
+                double horiz = rng * hypot(drx, dry);
+                if (horiz < columns[col]) {
+                    columns[col] = horiz;
+                }
+            }
+        }
+    }
+    if (col_supported != 0xFFu) {
+        return 0;
+    }
+
+    if (settings->register_motion) {
+        double reg_x = 0.0;
+        double reg_y = 0.0;
+        double reg_yaw = 0.0;
+        if (!compute_registered_motion(input, config, &reg_x, &reg_y, &reg_yaw)) {
+            return 0;
+        }
+        ctx->registered_mode = 1u;
+        ctx->reg_x = reg_x;
+        ctx->reg_y = reg_y;
+        ctx->reg_cos = cos(reg_yaw);
+        ctx->reg_sin = sin(reg_yaw);
+
+        double half_view = config->field_of_view * 0.5;
+        uint8_t reg_col_supported = 0u;
+        for (size_t col = 0u; col < MC_V0_RULES_GRID_SIDE; ++col) {
+            columns[col] = config->max_range;
+        }
+        uint64_t smask = supported_mask;
+        while (smask != 0u) {
+            size_t cell = pop_lsb_cell(&smask);
+            double ox = 0.0;
+            double oy = 0.0;
+            cell_to_xy(lut, cell, input->tof_m[cell], &ox, &oy);
+            double cx = 0.0;
+            double cy = 0.0;
+            transform_2d(ox, oy, ctx->reg_x, ctx->reg_y, ctx->reg_cos, ctx->reg_sin, &cx, &cy);
+            double dist = hypot(cx, cy);
+            double bearing = atan2(cy, cx);
+            if (dist > 0.0 && fabs(bearing) <= half_view + 1e-12) {
+                double mapped = rint((half_view - bearing) * 7.0 / config->field_of_view);
+                int col_idx = (mapped < 0.0) ? 0 : (mapped > 7.0 ? 7 : (int)mapped);
+                reg_col_supported |= (uint8_t)(1u << (unsigned)col_idx);
+                if ((ctx->current_obs_mask & (UINT64_C(1) << cell)) != 0u &&
+                    dist < columns[col_idx]) {
+                    columns[col_idx] = dist;
+                }
+            }
+        }
+        if (reg_col_supported != 0xFFu) {
+            return 0;
+        }
+    }
+
+    sectors[0] = fmin(columns[0], fmin(columns[1], columns[2]));
+    sectors[1] = fmin(fmin(columns[2], columns[3]), fmin(columns[4], columns[5]));
+    sectors[2] = fmin(columns[5], fmin(columns[6], columns[7]));
+    return 1;
 }
 
 mc_v0_result mc_v0_rules_decide(const mc_v0_rules_input *input,
@@ -1070,106 +1141,13 @@ mc_v0_result mc_v0_rules_decide_with_memory(const mc_v0_rules_input *input,
 
     obstacle_ctx ctx;
     memset(&ctx, 0, sizeof(ctx));
-    double columns[MC_V0_RULES_GRID_SIDE];
-    uint8_t col_supported = 0u;
-    for (size_t col = 0; col < MC_V0_RULES_GRID_SIDE; ++col) {
-        columns[col] = config->max_range;
-    }
-
-    uint64_t supported_mask = 0u;
-    for (size_t row = 0; row < MC_V0_RULES_GRID_SIDE; ++row) {
-        for (size_t col = 0; col < MC_V0_RULES_GRID_SIDE; ++col) {
-            size_t cell = row * MC_V0_RULES_GRID_SIDE + col;
-            double rng = (double)input->tof_m[cell];
-            int supported = input->tof_valid[cell] && (rng > 0.0) && (rng < config->max_range);
-            if (!supported) {
-                continue;
-            }
-            supported_mask |= (UINT64_C(1) << cell);
-            col_supported |= (uint8_t)(1u << col);
-            double drx = 0.0;
-            double dry = 0.0;
-            double drz = 0.0;
-            ray_direction(&lut, row, col, &drx, &dry, &drz);
-            double height = config->tof_mount_height + rng * drz;
-            double floor_band = ray_floor_band(drz, config, settings);
-            if (height < -floor_band) {
-                init_rejected_decision(output, seq, ts_us, MC_V0_STATUS_REJECT_OUT_OF_DOMAIN);
-                return MC_V0_RULES_OK;
-            }
-            if (height > floor_band) {
-                ctx.current_obs_mask |= (UINT64_C(1) << cell);
-                double horiz = rng * hypot(drx, dry);
-                if (horiz < columns[col]) {
-                    columns[col] = horiz;
-                }
-            }
-        }
-    }
-    if (col_supported != 0xFFu) {
+    double sectors[3];
+    if (!scan_current_frame(input, config, settings, &lut, &ctx, sectors)) {
         init_rejected_decision(output, seq, ts_us, MC_V0_STATUS_REJECT_OUT_OF_DOMAIN);
         return MC_V0_RULES_OK;
     }
 
-    if (settings->register_motion) {
-        double reg_x = 0.0;
-        double reg_y = 0.0;
-        double reg_yaw = 0.0;
-        if (!compute_registered_motion(input, config, &reg_x, &reg_y, &reg_yaw)) {
-            init_rejected_decision(output, seq, ts_us, MC_V0_STATUS_REJECT_OUT_OF_DOMAIN);
-            return MC_V0_RULES_OK;
-        }
-        ctx.registered_mode = 1u;
-        ctx.reg_x = reg_x;
-        ctx.reg_y = reg_y;
-        ctx.reg_cos = cos(reg_yaw);
-        ctx.reg_sin = sin(reg_yaw);
-
-        double half_view = config->field_of_view * 0.5;
-        uint8_t reg_col_supported = 0u;
-        for (size_t col = 0; col < MC_V0_RULES_GRID_SIDE; ++col) {
-            columns[col] = config->max_range;
-        }
-        for (size_t row = 0; row < MC_V0_RULES_GRID_SIDE; ++row) {
-            for (size_t col = 0; col < MC_V0_RULES_GRID_SIDE; ++col) {
-                size_t cell = row * MC_V0_RULES_GRID_SIDE + col;
-                if ((supported_mask & (UINT64_C(1) << cell)) == 0u) {
-                    continue;
-                }
-                double drx = 0.0;
-                double dry = 0.0;
-                double drz = 0.0;
-                ray_direction(&lut, row, col, &drx, &dry, &drz);
-                double rng = (double)input->tof_m[cell];
-                double dx = rng * drx - ctx.reg_x;
-                double dy = rng * dry - ctx.reg_y;
-                double cx = dx * ctx.reg_cos + dy * ctx.reg_sin;
-                double cy = -dx * ctx.reg_sin + dy * ctx.reg_cos;
-                double dist = hypot(cx, cy);
-                double bearing = atan2(cy, cx);
-                if (dist > 0.0 && fabs(bearing) <= half_view + 1e-12) {
-                    double mapped = rint((half_view - bearing) * 7.0 / config->field_of_view);
-                    int col_idx = (mapped < 0.0) ? 0 : (mapped > 7.0 ? 7 : (int)mapped);
-                    reg_col_supported |= (uint8_t)(1u << (unsigned)col_idx);
-                    if ((ctx.current_obs_mask & (UINT64_C(1) << cell)) != 0u &&
-                        dist < columns[col_idx]) {
-                        columns[col_idx] = dist;
-                    }
-                }
-            }
-        }
-        if (reg_col_supported != 0xFFu) {
-            init_rejected_decision(output, seq, ts_us, MC_V0_STATUS_REJECT_OUT_OF_DOMAIN);
-            return MC_V0_RULES_OK;
-        }
-    }
-
     init_blindspot_history(input, config, settings, &lut, &ctx);
-
-    double sectors[3];
-    sectors[0] = fmin(columns[0], fmin(columns[1], columns[2]));
-    sectors[1] = fmin(fmin(columns[2], columns[3]), fmin(columns[4], columns[5]));
-    sectors[2] = fmin(columns[5], fmin(columns[6], columns[7]));
 
     double speed = fmin((double)input->ego[0], config->max_speed);
     double current_turn = clamp_val((double)input->ego[1],
@@ -1229,36 +1207,28 @@ mc_v0_result mc_v0_rules_decide_with_memory(const mc_v0_rules_input *input,
             ? clamp_val(2.0 * bearing, -config->max_turn_rate, config->max_turn_rate)
             : 0.0;
 
-    const double maneuver_turns[3] = {
-        config->max_turn_rate,
-        centre_turn,
-        -config->max_turn_rate,
-    };
-    const double maneuver_horizons[3] = {
-        side_lookahead,
-        centre_lookahead,
-        side_lookahead,
-    };
-
     uint8_t avoid_mask = 0u;
     uint8_t clear_mask = 0u;
     static const uint8_t eval_order[3] = {1u, 0u, 2u};
-    for (size_t e = 0; e < 3u; ++e) {
+    for (size_t e = 0u; e < 3u; ++e) {
         uint8_t sec = eval_order[e];
         if (sec == 1u && (blocked || tier == 0u)) {
             continue;
         }
+        double man_turn =
+            (sec == 1u) ? centre_turn : ((sec == 0u) ? config->max_turn_rate : -config->max_turn_rate);
+        double man_horizon = (sec == 1u) ? centre_lookahead : side_lookahead;
         int brake_ok = sweep_polyline_clear(input, config, &lut, &ctx,
                                             lookahead_speed, current_turn,
-                                            maneuver_turns[sec], reaction_s,
+                                            man_turn, reaction_s,
                                             0.0, 0.35, clearance_radius);
         if (!brake_ok) {
             continue;
         }
         int avoid_ok = sweep_polyline_clear(input, config, &lut, &ctx,
                                             lookahead_speed, current_turn,
-                                            maneuver_turns[sec], reaction_s,
-                                            maneuver_horizons[sec], 0.40,
+                                            man_turn, reaction_s,
+                                            man_horizon, 0.40,
                                             avoidance_radius);
         if (avoid_ok) {
             avoid_mask |= (uint8_t)(1u << sec);
@@ -1266,8 +1236,8 @@ mc_v0_result mc_v0_rules_decide_with_memory(const mc_v0_rules_input *input,
         } else {
             int tight_ok = sweep_polyline_clear(input, config, &lut, &ctx,
                                                 lookahead_speed, current_turn,
-                                                maneuver_turns[sec], reaction_s,
-                                                maneuver_horizons[sec], 0.40,
+                                                man_turn, reaction_s,
+                                                man_horizon, 0.40,
                                                 clearance_radius);
             if (tight_ok) {
                 clear_mask |= (uint8_t)(1u << sec);
@@ -1276,11 +1246,7 @@ mc_v0_result mc_v0_rules_decide_with_memory(const mc_v0_rules_input *input,
     }
 
     uint8_t candidates = (avoid_mask != 0u) ? avoid_mask : clear_mask;
-    const double headings[3] = {
-        config->field_of_view / 3.0,
-        0.0,
-        -config->field_of_view / 3.0,
-    };
+    double third_fov = config->field_of_view / 3.0;
     uint8_t sector = 3u;
     if (candidates != 0u) {
         if ((blocked || tier == 0u) &&
@@ -1292,12 +1258,14 @@ mc_v0_result mc_v0_rules_decide_with_memory(const mc_v0_rules_input *input,
             uint8_t best_sec = 3u;
             double best_diff = 0.0;
             double best_clear = 0.0;
-            for (size_t e = 0; e < 3u; ++e) {
+            for (size_t e = 0u; e < 3u; ++e) {
                 uint8_t sec = eval_order[e];
                 if ((candidates & (1u << sec)) == 0u) {
                     continue;
                 }
-                double diff = fabs(bearing - headings[sec]);
+                double sec_heading =
+                    (sec == 1u) ? 0.0 : ((sec == 0u) ? third_fov : -third_fov);
+                double diff = fabs(bearing - sec_heading);
                 double clr = sectors[sec];
                 if (!have_best ||
                     diff < best_diff ||

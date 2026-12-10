@@ -1404,6 +1404,78 @@ stack:
   physical VL53L8CX response, STM32N6570-DK board validation, or Q0-Q4
   qualification is claimed. All qualification and admission flags remain false.
 
+## 486. Cortex-M55 Footprint & Stack Optimization (`micro_classifier_rules.c`) (2026-12-10)
+
+Full `main` CI (`#48651874614` on `0b2a20f`) passed all 5 jobs. Added
+per-function Cortex-M55 `.su` stack-usage and `arm-none-eabi-nm` symbol/section
+reporting for `firmware/micro_classifier_rules.c` (`-O2` and `-Os`) to
+`.github/workflows/ci.yml` and `.github/workflows/lab.yml`, and refactored
+`firmware/micro_classifier_rules.c` to cut `.text` and stack usage without
+changing any public API, wire output, or IEEE-754 binary64 decision parity:
+
+- **Stack reductions:**
+  - Reduced `polyline_batch` from `33` points (`536 B`) to `9` points (`152 B`,
+    `8` segments/flush), cutting `384 B` from `sweep_polyline_clear` with
+    identical segment-by-obstacle evaluation.
+  - Sized `obstacle_ctx` history arrays (`rel_x/y/cos/sin`, `blindspot_mask`,
+    `capture_slot`) to `MC_V0_RULES_HISTORY_SLOTS = 7` (slot `7` is never a
+    blind-spot history or capture slot) and skipped the unused `start == ref_slot`
+    trig pass.
+  - Extracted `scan_current_frame()` (`MC_NOINLINE`) so `columns[8]` (`64 B`),
+    `supported_mask` (`8 B`), and `reg_x/y/yaw` (`24 B`) release stack before
+    subsequent phases; replaced `maneuver_turns[3]`, `maneuver_horizons[3]`,
+    and `headings[3]` (`72 B`) with direct scalar branches.
+  - Marked sequential phase helpers (`validate_input_and_state`,
+    `scan_current_frame`, `init_blindspot_history`, `memory_prepare`,
+    `memory_ingest`) and shared multi-call helpers (`integrate_pose`,
+    `validate_history_ego_base`, `mask_clears_batch`,
+    `batch_clears_all_obstacles`, `sweep_arc_phase`, `sweep_polyline_clear`,
+    `ingest_mask_to_memory`) `MC_NOINLINE` to prevent monolithic frame merging
+    and `-O2` code duplication.
+- **`.text` deduplication:**
+  - Replaced 4 duplicated 64-bit LSB scans with `pop_lsb_cell()`.
+  - Unified 7 rigid-body 2D transforms and 4 obstacle-mask projection loops
+    into `cell_to_xy()`, `transform_2d()`, `mask_clears_batch()`, and
+    `ingest_mask_to_memory()`.
+  - Collapsed the 4 arc-stepping loops in `sweep_polyline_clear()` into
+    `sweep_arc_phase()` and unified 3 `history_ego` validators onto
+    `validate_history_ego_base()` + `history_ego_bounds_ok()`.
+- **Cortex-M55 footprint & stack delta (`0b2a20f` → `#48654677240` on
+  `mcp-ci-test` @ `c086c79`):**
+  - `firmware/micro_classifier_rules.c` (`-O2`): `.text` **`11,644 → 10,740 B`**
+    (**`-904 B`**, `-7.8%`), `.rodata = 3 B`, max function stack
+    **`1,064 → 736 B`** (**`-328 B`**, `-30.8%`, in
+    `mc_v0_rules_decide_with_memory.part.0`), dynamic stack `none`.
+  - `firmware/micro_classifier_rules.c` (`-Os`): `.text` **`10,004 → 9,660 B`**
+    (**`-344 B`**, `-3.4%`), `.rodata = 3 B`, max function stack
+    **`1,032 → 728 B`** (**`-304 B`**, `-29.5%`), dynamic stack `none`.
+  - Deepest static call-chain stack inside `mc_v0_rules_decide_with_memory`
+    (excluding `libm`): `1,384 B` (`-O2`) / `1,340 B` (`-Os`).
+  - Linked QEMU `mps3-an547` test ELF (all 6 `firmware/*.c` + startup/runner +
+    `libm`/`libc`): `-O2` `39,984 → 39,096 B` text (`-888 B`), `296 B` data,
+    `16,408 B` bss; `-Os` `37,264 → 36,872 B` text (`-392 B`), `296 B` data,
+    `16,408 B` bss — both `ALL CHECKS PASSED`.
+- **Parity & CI verification (`#48654677240` on `mcp-ci-test` @ `c086c79`):**
+  - All 4 active jobs passed: `Detect Scope`, `Lint, C/Arm & Fast Core Tests`
+    (Ruff & `git diff --check` clean; **1,295 passed + 1 expected QDQ xfail in
+    335.71 s**), `C Static Analysis & Cortex-M55 Build Audit` (GCC `-fanalyzer`,
+    Clang `-std=c11 -Wshadow -pedantic -Werror`, 36 objects, `-O0/-O2/-Os`
+    synthetic parity SHA-256 identical), and `Cortex-M55 Linked Execution (QEMU
+    mps3-an547)` (`-O2`/`-Os`).
+  - Stateless 1-seed (`48` episodes, `7,913` ticks: `43/48`) and flank-memory
+    2-seed (`96` episodes, `15,816` ticks: `92/96`, `1` collision, `3`
+    timeouts; `baseline slalom:20261021`: `173` ticks, `min_clr = 0.1538 m`,
+    `false_clear = 0`) maintained **0 wire mismatches and 0 action mismatches**
+    (`max_action_abs_err = 1.11e-16`).
+- **Cancelled profiling runs retained (`mcp-ci-test` @ `d32aa59`):**
+  - `#48653436939` (redundant CI run) and `#48653516304` (Cloud Lab
+    `c-build-audit` stalled on throttled `apt` mirror) were cancelled in favor
+    of `#48654677240`.
+- **Evidence limits:** Static `.su` totals exclude external `libm` frames and
+  remain compile-only/QEMU synthetic evidence; no STM32N6570-DK board fit or
+  Q0-Q4 qualification is claimed. All qualification and admission flags remain
+  false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

@@ -1194,6 +1194,63 @@ consumer exist in strict ISO C11 with no HAL or dynamic allocation:
   board-validated actuation firmware or Q0-Q4 command-admission qualification.
   All qualification and admission flags remain false.
 
+## 483. Python & C11 Rules Stress-Test Matrix and Exposed Edge Cases (2026-12-10)
+
+Full `main` CI (`#47710287973` on `2bedca4`) passed all 5 jobs (**6,775 total
+tests passed**: 1,258 fast core + 5,517 `tests/test_sim.py`, 1 expected QDQ
+xfail, 36-object Cortex-M55 audit, and QEMU `mps3-an547` at `-O2`/`-Os`).
+
+Added a quarantined synthetic stress-test matrix (`86bff60`) exercising both
+`sim/rules.py` and `firmware/micro_classifier_rules.c` under elevated ToF
+noise, cell dropout, latency, and odometry error:
+
+- **Harness & workflow additions (`sim/rules_stress.py`,
+  `tests/test_rules_stress.py`, `.github/workflows/lab.yml`):**
+  - 12 stress profiles (`baseline`, `noise_elevated` `0.05 m`, `noise_extreme`
+    `0.08 m`, `dropout_elevated` `15%`, `dropout_heavy` `30%`,
+    `latency_elevated` `4 ticks`, `latency_extreme` `6 ticks`, `odom_pos_error`
+    `0.20 m`, `odom_heading_error` `±0.15 rad`, `odom_delayed` `2 ticks`,
+    `combined_moderate`, `combined_harsh`) across `clear`/`obstacle`/`corridor`/
+    `slalom`, checking Python-vs-C11 wire frame and `host_action()` parity on
+    every tick.
+  - Added 25 pytest cases (all 12 profiles × 4 scenes, `odom_stale` fail-closed
+    at `odometry_latency_ticks=4`, `tof_mount_pitch=±0.05 rad`, and strict JSON
+    schema/flag checks) and opt-in Cloud Lab task `rules-stress-matrix`.
+- **Failed check retained (`#48546530151` on `mcp-ci-test` @ `6632625`):**
+  Failed Ruff lint (5 errors in `sim/rules_stress.py`: `RUF009`, 3× `PLR1730`,
+  `ISC004`), fixed in `d688553` / `86bff60`.
+- **Verification (`#48548490097` on `mcp-ci-test` @ `d688553`, identical diff
+  to `86bff60`):** `Lint, C/Arm & Fast Core Tests` passed — Ruff lint,
+  `git diff --check`, and **1,283 passed + 1 known QDQ xfail in 181.39 s**.
+  Across **48 stress episodes (10,177 ticks)** on seed `20261020`, Python and
+  C11 maintained **0 wire mismatches and 0 action mismatches**
+  (`max_action_abs_err = 1.11e-16`), with `31/48` episodes succeeding, `5`
+  collisions, and `12` timeouts.
+- **Exposed edge cases (`seed=20261020`):**
+  1. **Elevated ToF noise (`noise_elevated` `0.05 m`, `noise_extreme` `0.08 m`,
+     `combined_harsh`):** `0/4` success (all `TIMEOUT`, `0` collisions; `580`,
+     `1,460`, and `849` `REJECT_OUT_OF_DOMAIN` ticks respectively). Fixed
+     `floor_band_m = 0.03 m` does not scale with `noise_std`, so noisy
+     lower-row floor rays cross `< -0.03 m` (OOD reject) or `> +0.03 m`
+     (phantom obstacles stalling even `clear`).
+  2. **Delayed odometry (`odom_delayed` `2 ticks`, `combined_moderate` `1 tick`):**
+     `2/4` success, **2 collisions** (`obstacle`, `slalom`). Both Python and C11
+     disable `_historical_blindspot_points()` whenever
+     `odometry_latency_ticks != 0` or `ego_sample_tick != tick`, re-exposing
+     flank turns into obstacles rotated past `±22.5°`.
+  3. **Extreme ToF latency (`latency_extreme` `6 ticks`):** `3/4` success,
+     **1 collision** (`obstacle`). With `history_ticks = 8` and `latency = 6`,
+     unregistered lag (`0.30 s`) plus minimal pre-`ref_slot` history starves
+     blind-spot retention on close maneuvers.
+  4. **Tight clearances under resilience profiles:** `dropout_elevated` (4/4,
+     min clearance `0.017 m`), `dropout_heavy` (4/4, `0.005 m`),
+     `latency_elevated` (4/4, `0.029 m`), `odom_pos_error` (4/4, `0.000 m`),
+     and `odom_heading_error` (4/4, `0.022 m`) all succeeded with 0 collisions,
+     though `dropout_heavy` and `odom_pos_error` grazed obstacles near `0 m`.
+- **Evidence limits:** Stress profiles remain quarantined synthetic simulation
+  diagnostics (`synthetic_only=True`); all qualification and admission flags
+  remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

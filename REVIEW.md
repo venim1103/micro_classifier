@@ -1476,6 +1476,66 @@ changing any public API, wire output, or IEEE-754 binary64 decision parity:
   Q0-Q4 qualification is claimed. All qualification and admission flags remain
   false.
 
+## 487. Flank-Memory TTL Extension (`32 → 64` Ticks) & Zero-Collision Stress Matrix (2026-12-11)
+
+Full `main` CI (`#48659178759` on `33f865b`) passed all 5 jobs. A diagnostic
+trace (`#48659735692` on `mcp-ci-test` @ `97c6f42`, temporary trace discarded)
+of the sole remaining collision in the 96-episode 2-seed flank-memory stress
+matrix (`latency_extreme` on `obstacle:20261020`) confirmed:
+
+- Zero `RuleMemory` resets (`reset_ticks=[]`), ruling out history-window reset
+  edges.
+- Under `6`-tick ToF latency (`0.30–0.35 s`), slow crawling (`v = 0.00–0.25 m/s`)
+  kept `obs0` `0.018–0.063 m` off the right flank (`-67°` to `-82°`) beyond the
+  `32`-tick (`1.6 s`) wall-clock TTL; memory drained to `nM = 0` at `t=138`
+  while `obs0` was `0.015 m` away, triggering 4 consecutive false clears and
+  impact at `t=142`.
+- Counterfactual `RuleSettings(register_motion=True)` + `RuleMemory` timed out
+  all `8/8` `latency_extreme` episodes (`344/400` OOD ticks each) due to near
+  floor cells shifting outside the `±22.5°` column support mask.
+
+Applied minimal constant-only mitigation across Python and ISO C11:
+
+- **TTL increase (`32 → 64` ticks / `3.2 s`):** Updated
+  `MC_V0_RULES_MEMORY_TTL_TICKS` in `firmware/include/micro_classifier_rules.h`
+  and `RULES_MEMORY_TTL_TICKS` in `sim/rules.py` from `32` to `64`, and bound
+  the QEMU Cortex-M55 TTL boundary check in `firmware/qemu/test_m55_runner.c`
+  (`test_rules_flank_memory()`) directly to `MC_V0_RULES_MEMORY_TTL_TICKS`
+  (retains at tick `64`, expires at tick `65`). Geometric pruning (`nx < -0.60 m`,
+  `dist >= 1.6 m`, and FOV re-entry) continues to clear passed obstacles
+  immediately.
+- **Verification & 2-seed stress-matrix delta (`#48669374093` on `mcp-ci-test`
+  @ `4ffc8df`, 96 episodes, `seeds=[20261020, 20261021]`):**
+  - All 4 active jobs passed: `Detect Scope`, `Lint, C/Arm & Fast Core Tests`
+    (Ruff & `git diff --check` clean; **1,295 passed + 1 expected QDQ xfail in
+    253.02 s**), `C Static Analysis & Cortex-M55 Build Audit` (GCC `-fanalyzer`,
+    Clang C11 `-Wshadow -pedantic -Werror`, 36 objects, zero dynamic stack), and
+    `Cortex-M55 Linked Execution (QEMU mps3-an547)` (`-O2` & `-Os` PASS).
+  - **Flank-memory 2-seed matrix (`TTL=32` `#48654677240` → `TTL=64`
+    `#48669374093`, `15,713` ticks):**
+    - Totals: **success `92/96 → 94/96`**, **collisions `1 → 0`** (`12/12`
+      profiles at `0` collisions), **timeouts `3 → 2`**, **0 wire mismatches,
+      0 action mismatches** (`max_action_abs_err = 1.11e-16`).
+    - `latency_extreme`: `7/8 (1C, 0T) → 8/8 (0C, 0T)` (`min_clr 0.000 → 0.036 m`).
+    - `combined_harsh`: `6/8 (0C, 2T) → 7/8 (0C, 1T)` (`min_clr 0.062 → 0.245 m`;
+      only `corridor:20261020` times out safely).
+    - `noise_extreme`: `7/8 (0C, 1T)` (`min_clr 0.198 → 0.362 m`; `slalom` now
+      `2/2`, lone conservative timeout on `corridor:20261021`).
+    - `baseline slalom:20261021`: `ticks = 173`, `min_clr` **`0.1538 → 0.2706 m`**,
+      `false_clear = 0`.
+  - **Cortex-M55 footprint & QEMU (`#48669374093`):**
+    - `firmware/micro_classifier_rules.c`: **0 B delta** at both `-O2`
+      (`.text = 10,740 B`, `.rodata = 3 B`, max stack `736 B`, dynamic stack
+      `none`) and `-Os` (`.text = 9,660 B`, `.rodata = 3 B`, max stack `728 B`,
+      dynamic stack `none`).
+    - Linked QEMU `mps3-an547` test ELF: `-O2` `39,104 B` text (`+8 B` in test
+      runner) / `296 B` data / `16,408 B` bss; `-Os` `36,872 B` text (`0 B`) /
+      `296 B` data / `16,408 B` bss — both `ALL CHECKS PASSED`.
+- **Evidence limits:** All stress tests, parity checks, and QEMU Cortex-M55 runs
+  remain quarantined synthetic simulation diagnostics; no physical VL53L8CX
+  response, STM32N6570-DK board validation, or Q0-Q4 qualification is claimed.
+  All qualification and admission flags remain false.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

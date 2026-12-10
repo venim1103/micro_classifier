@@ -987,8 +987,8 @@ static void test_rules_flank_memory(void) {
               mem.count == 1u && mem.last_tick == 12u,
           "mem_reject_no_mutate");
 
-    /* Advance through exact TTL boundary: tick 32 retains, tick 33 expires. */
-    for (uint32_t t = 13u; t <= 32u; ++t) {
+    /* Advance through exact TTL boundary: tick TTL retains, tick TTL+1 expires. */
+    for (uint32_t t = 13u; t <= MC_V0_RULES_MEMORY_TTL_TICKS; ++t) {
         fill_floor_frame(&in, &cfg);
         in.tick = t;
         in.time_s = (double)t * cfg.dt;
@@ -1003,13 +1003,14 @@ static void test_rules_flank_memory(void) {
               "mem_ttl_step");
     }
     check(mem.count == 1u && dec.answers[1].selected != MC_V0_CLEAR_SECTOR_RIGHT,
-          "mem_tick32_still_active");
+          "mem_ttl_boundary_still_active");
 
+    uint32_t expire_tick = MC_V0_RULES_MEMORY_TTL_TICKS + 1u;
     fill_floor_frame(&in, &cfg);
-    in.tick = 33u;
-    in.time_s = 33.0 * cfg.dt;
-    in.tof_sample_tick = 33u;
-    in.ego_sample_tick = 33u;
+    in.tick = expire_tick;
+    in.time_s = (double)expire_tick * cfg.dt;
+    in.tof_sample_tick = expire_tick;
+    in.ego_sample_tick = expire_tick;
     in.ego[2] = 2.0f;
     in.ego[3] = -2.0f;
     in.goal_body_m[0] = 2.0f;
@@ -1017,7 +1018,7 @@ static void test_rules_flank_memory(void) {
     check(mc_v0_rules_decide_with_memory(&in, &cfg, &set, &mem, &dec) == MC_V0_RULES_OK &&
               dec.status == MC_V0_STATUS_OK && mem.count == 0u &&
               dec.answers[1].selected == MC_V0_CLEAR_SECTOR_RIGHT,
-          "mem_tick33_expired_allows_right");
+          "mem_ttl_expired_allows_right");
 }
 
 int main(void) {

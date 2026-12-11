@@ -1,6 +1,76 @@
 ## 12. Implementation Milestones
 
-### Active Priority Order (2026-11-05)
+### Active Priority Order: Generic STM32 Cortex-M55 Classifier Harness (2026-12-11)
+
+Following user direction ([REVIEW.md §488][harness-pivot-review]), the primary
+product goal is a **reusable training-to-firmware harness for minimal typed
+decision modules running on the STM32N657** (starting directly on the
+Cortex-M55 CPU with a clean upgrade path to the Neural-ART NPU). The ground
+rover is **Demo Task #1** used to exercise and benchmark the harness, not an
+end in itself.
+
+With the portable ISO C11 rules + flank-memory baseline verified at `a3c7e56`
+(bit-exact Python/C11 wire parity, Cortex-M55 QEMU `mps3-an547` execution at
+`-O2`/`-Os`, and zero collisions across the 2-seed synthetic stress matrix),
+further rover-heuristic tuning and standalone simulator-proof packages are
+**frozen** unless they block a named harness or target gate. All existing
+safety, qualification, and command-admission flags remain `false`, and host
+controller safety ownership is unchanged.
+
+**Active execution order (4 slices):**
+
+1. **Slice 1 — Config-Driven Student Family & Training Harness (`train/`):**
+   Define a reusable, STM32-friendly PyTorch student family (`MLP` and
+   `Conv2D + ReLU + AvgPool + Linear` static trunks outputting `<= 256`
+   features into typed `noul`/`choice`/`score` heads matching
+   `MC_V0_HEAD_MAX_FEATURES` and `MC_V0_HEAD_MAX_OUTPUTS`). Support both hard
+   ground-truth/oracle labels and soft teacher probability distributions
+   (cross-entropy, KL divergence, optional Brier loss), deterministic
+   train/val/test split manifests, post-hoc per-head temperature scaling, and
+   accuracy/macro-F1/NLL/Brier/ECE reporting.
+2. **Slice 2 — Dual Quantized Export (`export/`):**
+   Export trained models into (a) a self-contained static INT8 C11 weight
+   bundle (`const` arrays/descriptors) for direct Cortex-M55 CPU execution, and
+   (b) a matching static INT8 QDQ ONNX trunk compatible with
+   `export/st_compile.py` for later Neural-ART NPU compilation (lifting the
+   untrained-only gate only under explicit trained-model schema checks).
+3. **Slice 3 — Portable C11 Cortex-M55 Trunk Executor & Module Orchestrator (`firmware/`):**
+   Add a zero-HAL, zero-heap ISO C11 quantized trunk executor
+   (`firmware/micro_classifier_nn.{h,c}`) feeding directly into the existing
+   `micro_classifier_heads.c`, `micro_classifier_assembly.c`,
+   `micro_classifier_math.c`, `micro_classifier_history.c`, and
+   `micro_classifier_codec.c` runtime. Verify PyTorch-vs-INT8-vs-host-C11-vs-QEMU
+   `mps3-an547` (`-O2`/`-Os`) parity, static stack bounds (`.su`), and `.text`/RAM
+   budgets with a clean swap-in boundary for ST's Neural-ART `ll_aton` runtime.
+4. **Slice 4 — End-to-End Proof on Demo Task #1 (Rover) & STM32 HIL Readiness:**
+   Train, quantize, export, and evaluate a compact (`< 32 KiB` INT8) 3-question
+   rover classifier through the generic harness side-by-side against the frozen
+   `a3c7e56` rules baseline, demonstrating that swapping task weights requires
+   zero core C11 runtime edits. Prepare a minimal UART/USB hardware-in-the-loop
+   (HIL) bridge so a PC host simulator can drive the compiled STM32N657 module
+   before physical rover assembly.
+
+**Parallel & deferred tracks (explicitly gated):**
+
+- **Hardware & ST toolchain (M1a/M1b, user-side):** Installing ST Edge AI Core
+  4.0.1 (`/opt/st-tools`) and bringing up an STM32N6570-DK board unblock real
+  Neural-ART NPU compilation and on-silicon HIL/timing measurements, but no
+  longer block Cortex-M55 CPU training, INT8 export, C11 inference, or QEMU
+  verification.
+- **Teacher distillation (M3, deferred until semantic/vision tasks require a teacher):**
+  Demo Task #1 uses deterministic simulator oracle labels (`sim/navigation.py`),
+  not LLM teachers. When adding perceptual/semantic/camera questions, retain
+  existing pinned `d3-mini`/`d3-flash` loaders and audit newer Oct–Dec 2026
+  open candidates (`baselabs/elephant-1`, `baselabs/mammoth-1`,
+  `perplexity-ai/pplx-decider-flash-v1.3`, `perplexity-ai/pplx-decider-v1.3`,
+  `t-tech/T-Decision-1`) for training-data provenance and TypeSafe Jev
+  non-contamination (§10) before any download or labeling use.
+- **Frozen audits:** Keep SC18-v0 and further synthetic arithmetic/certificate
+  audits frozen; retain all prior records, limits, and verdicts untouched.
+
+---
+
+### Prior Priority Order (2026-11-05, Superseded by 2026-12-11 Harness Reset)
 
 The user requested a priority reset after reviewing progress against the original
 milestones. The next product deliverable is a **qualified simulation rules baseline**
@@ -551,6 +621,7 @@ fallback makes the agreed latency/memory budget unattainable. Move to a larger
 target or revise the capability requirement explicitly rather than relabel an
 off-device dependency as microcontroller inference.
 
+[harness-pivot-review]: ../../REVIEW.md#488-priority-reset-generic-stm32-cortex-m55-classifier-harness-plan-2026-12-11
 [baseline-admission-review]: ../../REVIEW.md
 [c1-wire-rejection-review]: ../../REVIEW.md
 [source-command-admission-review]: ../../REVIEW.md

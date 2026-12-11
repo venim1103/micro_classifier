@@ -1,11 +1,14 @@
 # Micro Classifier Design
 
-Status: Proposed design; active three-question rules-first rover pilot in
-host simulation (§1, §2, §12); host-side wire/C11 references, ONNX/QDQ probes,
-ST dry-run runner and teacher tooling implemented.  
+Status: Proposed design; active pivot (2026-12-11) to a generic STM32 Cortex-M55
+micro-classifier training-to-firmware harness (with Neural-ART NPU upgrade path
+and rover pilot frozen as Demo Task #1 / baseline harness at `a3c7e56`);
+host-side wire/C11 references, QEMU Cortex-M55 checks, ONNX/QDQ probes, ST
+dry-run runner, and teacher tooling implemented.
 Research date: 2026-10-13; revised after the independent [review](REVIEW.md)
-updates (2026-10-14 §12, 2026-10-19 §70, 2026-11-05 §144, 2026-12-05 §474).  
-Target: STM32N6 with Neural-ART, initially an N657 development board.
+updates (2026-10-14 §12, 2026-10-19 §70, 2026-11-05 §144, 2026-12-05 §474,
+2026-12-11 §488).
+Target: STM32N6 (initially STM32N657 Cortex-M55 CPU, scaling to Neural-ART NPU).
 
 This document records the feasibility findings, recommended architecture, and
 validation plan for a Jev-like embedded decision module: an STM32N6 board that
@@ -55,7 +58,19 @@ Read the relevant chapter and newest checkpoint, not the entire archive.
 - [13. Evidence and Limitations][chapter-design-15]
 ## 1. Decision Summary
 
-**Current pilot decision (2026-10-20):** the user approved a rules-first rover
+**Active harness direction (2026-12-11):** the user confirmed that the primary
+goal is a **reusable training-to-firmware harness for minimal typed classifier
+modules running on the STM32N657** (targeting the Cortex-M55 CPU first, with a
+clean upgrade path to the Neural-ART NPU), using the 3-question rover pilot as
+**Demo Task #1** and baseline comparison harness. Further rover heuristic tuning
+is frozen at `a3c7e56`; active work moves to the config-driven student family
+(`train/`), dual INT8 C11 + ONNX QDQ export (`export/`), portable C11
+Cortex-M55 trunk executor (`firmware/`), and end-to-end Demo Task #1 + HIL
+verification ([§12][chapter-design-14], REVIEW.md §488). All qualification and
+command-admission flags remain `false`, and no trained student or physical
+board measurement exists yet.
+
+**Prior pilot decision (2026-10-20, retained as Demo Task #1 contract):** the user approved a rules-first rover
 with `path_blocked`, `clear_sector` and `speed_tier`, excluding `mode` from the
 active catalogue. The complete three-question host contract is implemented
 below; the existing sensor proxies are still diagnostic, not qualified runtime

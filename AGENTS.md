@@ -21,43 +21,61 @@ routine test accounting is missing; preserve unknown attempts, not approval gate
 
 ## Project
 
-micro_classifier builds a Jev-like **robot decision module**: an STM32N6 board
-(N657: Cortex-M55 with the Neural-ART NPU) that attaches to a host robot, first
-a ground rover and later a mini-drone. On every tick it answers a fixed
-catalogue of typed questions (`choice`, `noul`, `score`) with probability
-distributions. The active rover pilot is rules-first; a small INT8 student and
-distillation from open teachers remain longer-term work, not current capability.
-The host's own controller keeps actuation, inner loops, interlocks, and fail-safes.
+micro_classifier builds a **reusable STM32N657 micro-classifier decision-module
+harness** (starting on the Cortex-M55 CPU with an upgrade path to the
+Neural-ART NPU). It trains and exports compact, task-specific models from a
+fixed MCU-friendly architecture that answer a bounded catalogue of typed
+questions (`choice`, `noul`, `score`) with probability distributions over a
+binary CRC32 wire contract. The 3-question ground rover serves as **Demo Task
+#1** and baseline comparison harness; the host's own controller keeps actuation,
+inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§487 (2026-12-10/11) for the whole-repository
+Read [REVIEW.md][review] §474-§488 (2026-12-10/11) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
-swept-trajectory diagnostic rules upgrade (`aec1822`), expanded
-QEMU/fuzz/wire-safety suites (`00e7267`), ISO C11 no-HAL rules engine + host
-wire-safety consumer (`firmware/micro_classifier_rules.c`), Python/C11
-stress-test matrix (`86bff60`), noise-aware floor-band + delayed-odometry
-blind-spot hardening (`58e3060`), optional caller-owned flank obstacle memory
-(`0b2a20f`), Cortex-M55 `.text`/stack optimization (`33f865b`: `-904 B` text /
-`-328 B` max stack at `-O2`, `-344 B` text / `-304 B` max stack at `-Os`), and
-flank-memory TTL extension (`32 → 64` ticks: `94/96` 2-seed stress episodes
-passing, `0` collisions across 96 episodes, `2` conservative timeouts, 0
-wire/action mismatches across 15,713 ticks). Historical checkpoints §§1-473 are
-indexed through the [REVIEW.md][review] Reading Map; do not append historical
-checkpoint logs here.
+frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
+episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
+ticks; Cortex-M55 `.text` `10,740 B` / `736 B` max stack at `-O2`, `9,660 B` /
+`728 B` at `-Os`; `main` CI `#48730904971` 5/5 PASS), and the **2026-12-11
+priority reset** to the generic STM32 Cortex-M55 classifier harness. Historical
+checkpoints §§1-473 are indexed through the [REVIEW.md][review] Reading Map; do
+not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
-1. Deliver a **qualified simulation rules baseline** for the three-question
-   rover pilot (`path_blocked`, `clear_sector`, `speed_tier`; `mode` excluded).
-   All qualification and admission flags remain false; no usable command is
-   admitted. Independent Q0-Q4 setup/source/coverage/error/timing evidence is
-   still missing—do not substitute additional synthetic preflight guards or
-   duplicate `sim/diagnostics.py` reports for acceptance evidence.
-2. Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
-   licence/install (`/opt/st-tools`), STM32N6570-DK/VL53L8CX board readiness,
-   and deferred learned/D4/SC18 work.
-3. Cloud verification workbench: `ci.yml` runs fast core tests (1,295 tests),
+1. **Build the generic STM32 Cortex-M55 micro-classifier harness (4 slices):**
+   - **Slice 1 (`train/`):** Config-driven, MCU-friendly PyTorch student family
+     (`MLP` / `Conv2D+ReLU` static trunks outputting `<= 256` features into
+     typed `noul`/`choice`/`score` heads matching `MC_V0_HEAD_MAX_FEATURES` /
+     `MC_V0_HEAD_MAX_OUTPUTS`), supporting hard oracle/labeled supervision and
+     soft teacher distributions (CE + KL + optional Brier loss), deterministic
+     splits, and validation temperature calibration.
+   - **Slice 2 (`export/`):** Dual quantized export emitting a static INT8 C11
+     weight bundle (for Cortex-M55 CPU execution) plus a matching static INT8
+     QDQ ONNX trunk (for ST Edge AI Core / Neural-ART NPU compilation).
+   - **Slice 3 (`firmware/`):** Zero-HAL, zero-heap C11 Cortex-M55 INT8 trunk
+     executor (`micro_classifier_nn.{h,c}`) wired into `micro_classifier_heads.c`
+     / `assembly.c` / `math.c` / `history.c` / `codec.c`, verified for
+     PyTorch-vs-INT8-vs-C11/QEMU `mps3-an547` (`-O2`/`-Os`) parity and `.su`
+     stack / `.text` budgets.
+   - **Slice 4 (Demo Task #1 & HIL):** Train, export, and benchmark a compact
+     (`< 32 KiB` INT8) rover classifier through the generic harness against the
+     frozen `a3c7e56` rules baseline with zero core runtime changes, plus a
+     minimal UART/USB HIL runner scaffold for STM32N6570-DK.
+2. **Freeze non-blocking detours & keep external gates explicit:**
+   - Freeze further rover-rules tuning, SC18-v0, and standalone synthetic
+     arithmetic/certificate audits unless they block a named harness/target
+     gate. All qualification and command-admission flags remain `false`.
+   - Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
+     licence/install (`/opt/st-tools`) and STM32N6570-DK board readiness for
+     M1a/M1b NPU & on-silicon validation.
+   - Keep teacher distillation (M3) deferred until a perceptual/semantic/vision
+     task requires it; audit newer Oct–Dec 2026 candidates (`elephant-1`,
+     `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,
+     `T-Decision-1`) for training-data provenance and Jev non-contamination
+     before any download or labeling use.
+3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,295 tests),
    GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (36 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on

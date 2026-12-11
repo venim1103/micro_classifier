@@ -1,14 +1,16 @@
 # micro_classifier
 
-A rules-first robot decision-module project targeting the STM32N657
-(Cortex-M55 and Neural-ART NPU), starting with a ground rover. It explores
-Jev-like typed answers and probability distributions, not text generation.
+A reusable training-to-firmware harness for minimal typed decision modules
+targeting the STM32N657 (starting on the Cortex-M55 CPU, with an upgrade path
+to the Neural-ART NPU). It explores Jev-like typed answers (`noul`, `choice`,
+`score`) and probability distributions over a binary wire contract, using a
+ground rover pilot as its first demonstration task and baseline harness.
 
 **This is research tooling, not deployed robot firmware.** The simulator,
-provisional protocol and host-side references work; a qualified rules baseline,
-trained student, reviewed task dataset and board measurements do not yet exist.
-Learned questions and distillation are future work, not prerequisites for the
-current deterministic pilot.
+provisional protocol, portable C11 references (including a deterministic rover
+baseline), and host export/teacher tooling work; the generic student training
+and C11 neural trunk harness, trained models, reviewed task datasets, and
+physical STM32 board measurements do not yet exist.
 
 ## The Rover Pilot
 
@@ -73,12 +75,13 @@ teacher inference do not establish on-device capability.
 | [Export preparation][export-tools] | Untrained ONNX/INT8 QDQ probes and dry-run-by-default ST orchestration. | A qualified transformer QDQ probe, actual ST mapping, deployment timing/memory or board measurements. |
 | Student and Neural-ART runtime | Planned only, after justified questions, reviewed data and deployment gates. | A trained student, distilled robot capability or on-module NPU inference. |
 
-The active next deliverable is a qualified simulation rules baseline. Sensor
-response/coverage, admissible source evidence and independently supported
-startup/actual-command/fallback behaviour remain gates. Always rejecting does
-not satisfy useful task performance. Licensed ST tools and board/ToF readiness
-are parallel prerequisites for later target work; arithmetic optimizations and
-teacher work do not replace these gates. See [the milestones][milestones].
+The active next deliverable is the minimal generic STM32 Cortex-M55
+training-to-firmware classifier harness (config-driven student training, dual
+INT8 C11 + ONNX QDQ export, zero-HAL C11 trunk execution verified on Cortex-M55
+QEMU, and end-to-end demonstration on the rover pilot alongside the frozen
+deterministic baseline). Licensed ST tools and STM32N6570-DK board readiness
+remain parallel user-side prerequisites for Neural-ART NPU compilation and
+hardware-in-the-loop measurements. See [the milestones][milestones].
 
 ## Development
 

@@ -1536,6 +1536,57 @@ Applied minimal constant-only mitigation across Python and ISO C11:
   response, STM32N6570-DK board validation, or Q0-Q4 qualification is claimed.
   All qualification and admission flags remain false.
 
+## 488. Priority Reset: Generic STM32 Cortex-M55 Classifier Harness Plan (2026-12-11)
+
+Full `main` CI (`#48730904971` on `a3c7e56`) passed all 5 jobs (**6,812 passed,
+1 expected QDQ xfail**: 1,295 fast core + 5,517 `tests/test_sim.py`, Ruff and
+`git diff --check` clean, GCC `-fanalyzer`, Clang C11, 36-object Cortex-M55
+build/stack audit with zero dynamic stack, and QEMU `mps3-an547` `-O2`/`-Os`
+`ALL CHECKS PASSED`).
+
+Following user clarification of the primary project objective—building a
+**reusable harness to train, quantize, and run minimal typed classifier models
+as drop-in STM32N657 decision modules**, with the rover serving as **Demo Task
+#1**—updated the active project plan across `DESIGN.md`,
+`docs/design/12-implementation-milestones.md`, `AGENTS.md`, and `README.md`:
+
+- **Frozen baseline (`a3c7e56`):** Further rover heuristic tuning (`sim/rules.py`,
+  `firmware/micro_classifier_rules.c`) and standalone synthetic arithmetic/proof
+  audits (`SC18-v0`, etc.) are frozen unless they block a named harness or
+  target gate. The `a3c7e56` rules + flank-memory baseline (`94/96`, `0`
+  collisions, `0` wire/action mismatches) is retained as Demo Task #1's
+  deterministic comparison baseline.
+- **New active 4-slice harness roadmap (`DESIGN.md` §12):**
+  1. **Slice 1 (`train/`):** Config-driven, MCU-friendly PyTorch student family
+     (`MLP` / `Conv2D+ReLU` static trunks outputting `<= 256` features into
+     typed `noul`/`choice`/`score` heads matching `MC_V0_HEAD_MAX_FEATURES` /
+     `MC_V0_HEAD_MAX_OUTPUTS`), supporting hard oracle/labeled supervision and
+     soft teacher distributions (CE + KL + optional Brier loss), deterministic
+     splits, and validation temperature scaling.
+  2. **Slice 2 (`export/`):** Dual quantized export emitting a self-contained
+     static INT8 C11 weight bundle (for Cortex-M55 CPU execution) plus a
+     matching static INT8 QDQ ONNX trunk (for `export/st_compile.py` /
+     Neural-ART NPU upgrade).
+  3. **Slice 3 (`firmware/`):** Zero-HAL, zero-heap ISO C11 Cortex-M55 INT8
+     trunk executor (`micro_classifier_nn.{h,c}`) wired into
+     `micro_classifier_heads.c` / `assembly.c` / `math.c` / `history.c` /
+     `codec.c`, verified on host C11 and QEMU `mps3-an547` (`-O2`/`-Os`) with
+     full `.su` stack and `.text` audits.
+  4. **Slice 4 (Demo Task #1 & HIL):** Train, export, and evaluate a compact
+     (`< 32 KiB` INT8) rover classifier through the generic harness side-by-side
+     against `a3c7e56` with zero core runtime edits, plus a minimal UART/USB
+     HIL module runner scaffold for STM32N6570-DK.
+- **Deferred teacher-refresh watchlist (not adopted / unverified):** Noted
+  newer Oct–Dec 2026 open multimodal decision models (`baselabs/elephant-1`,
+  `baselabs/mammoth-1`, `perplexity-ai/pplx-decider-flash-v1.3`,
+  `perplexity-ai/pplx-decider-v1.3`, `t-tech/T-Decision-1`) for future M3
+  perceptual/semantic tasks only. None are downloaded, approved, or audited for
+  training-data provenance / TypeSafe Jev non-contamination (`DESIGN.md` §10)
+  yet; Demo Task #1 uses deterministic oracle labels without an LLM teacher.
+- **Evidence limits:** Documentation/plan update only — no new code, trained
+  model, ST compiler execution, or physical board measurement exists yet. All
+  qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

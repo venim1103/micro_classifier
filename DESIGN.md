@@ -56,6 +56,7 @@ Read the relevant chapter and newest checkpoint, not the entire archive.
 - [11. Development Container][chapter-design-13]
 - [12. Implementation Milestones][chapter-design-14]
 - [13. Evidence and Limitations][chapter-design-15]
+- [14. Generic STM32 Cortex-M55 Classifier Harness Technical Specification (Slices 1–3)][chapter-design-16]
 ## 1. Decision Summary
 
 **Active harness direction (2026-12-11):** the user confirmed that the primary
@@ -66,9 +67,9 @@ clean upgrade path to the Neural-ART NPU), using the 3-question rover pilot as
 is frozen at `a3c7e56`; active work moves to the config-driven student family
 (`train/`), dual INT8 C11 + ONNX QDQ export (`export/`), portable C11
 Cortex-M55 trunk executor (`firmware/`), and end-to-end Demo Task #1 + HIL
-verification ([§12][chapter-design-14], REVIEW.md §488). All qualification and
-command-admission flags remain `false`, and no trained student or physical
-board measurement exists yet.
+verification ([§12][chapter-design-14], [§14 technical spec][chapter-design-16],
+REVIEW.md §488). All qualification and command-admission flags remain `false`,
+and no trained student or physical board measurement exists yet.
 
 **Prior pilot decision (2026-10-20, retained as Demo Task #1 contract):** the user approved a rules-first rover
 with `path_blocked`, `clear_sector` and `speed_tier`, excluding `mode` from the
@@ -134,6 +135,7 @@ options instead of implying general Jev or Vela compatibility.
 [chapter-design-13]: docs/design/11-development-container.md
 [chapter-design-14]: docs/design/12-implementation-milestones.md
 [chapter-design-15]: docs/design/13-evidence-and-limitations.md
+[chapter-design-16]: docs/design/14-stm32-classifier-harness-spec.md
 [native-tof-wall-design]: docs/design/07-data-and-distillation-design-02.md#native-tof-wall-computation-prerequisites-2026-11-10
 [native-tof-cylinder-design]: docs/design/07-data-and-distillation-design-05.md#native-tof-cylinder-computation-prerequisites-2026-11-10
 [native-tof-ray-design]: docs/design/07-data-and-distillation-design-01.md#native-tof-ray-generation-prerequisites-2026-11-11

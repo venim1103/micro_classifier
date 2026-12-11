@@ -32,28 +32,32 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§488 (2026-12-10/11) for the whole-repository
+Read [REVIEW.md][review] §474-§489 (2026-12-10/11) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
 ticks; Cortex-M55 `.text` `10,740 B` / `736 B` max stack at `-O2`, `9,660 B` /
-`728 B` at `-Os`; `main` CI `#48730904971` 5/5 PASS), and the **2026-12-11
-priority reset** to the generic STM32 Cortex-M55 classifier harness. Historical
-checkpoints §§1-473 are indexed through the [REVIEW.md][review] Reading Map; do
-not append historical checkpoint logs here.
+`728 B` at `-Os`; `main` CI `#48730904971` 5/5 PASS), the **2026-12-11
+priority reset** to the generic STM32 Cortex-M55 classifier harness
+(`6fe8843`, §14 technical spec `eb35e3a`), and **Slice 1 completion** (`train/`
+student family, hard/soft multi-head training, BatchNorm/temperature folding,
+deterministic split manifests, `1,300` fast tests passing on `#48824483353`).
+Historical checkpoints §§1-473 are indexed through the [REVIEW.md][review]
+Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
 1. **Build the generic STM32 Cortex-M55 micro-classifier harness (4 slices):**
-   - **Slice 1 (`train/`):** Config-driven, MCU-friendly PyTorch student family
-     (`MLP` / `Conv2D+ReLU` static trunks outputting `<= 256` features into
-     typed `noul`/`choice`/`score` heads matching `MC_V0_HEAD_MAX_FEATURES` /
-     `MC_V0_HEAD_MAX_OUTPUTS`), supporting hard oracle/labeled supervision and
-     soft teacher distributions (CE + KL + optional Brier loss), deterministic
-     splits, and validation temperature calibration.
-   - **Slice 2 (`export/`):** Dual quantized export emitting a static INT8 C11
-     weight bundle (for Cortex-M55 CPU execution) plus a matching static INT8
-     QDQ ONNX trunk (for ST Edge AI Core / Neural-ART NPU compilation).
+   - **Slice 1 (`train/`) — DONE (§489):** Config-driven, MCU-friendly PyTorch
+     student family (`MLP` / `Conv2D` / `Conv2D+MLP` static trunks outputting
+     `<= 256` features into typed `noul`/`choice`/`score` heads matching
+     `MC_V0_HEAD_MAX_FEATURES` / `MC_V0_HEAD_MAX_OUTPUTS`), hard + soft
+     teacher losses (CE/KL/Brier), BatchNorm/temperature folding, deterministic
+     split manifests, and unit tests (`tests/test_train_harness.py`).
+   - **Slice 2 (`export/`) — NEXT:** Dual quantized export emitting a static
+     INT8 C11 weight bundle (for Cortex-M55 CPU execution) plus a matching
+     static INT8 QDQ ONNX trunk (for ST Edge AI Core / Neural-ART NPU
+     compilation).
    - **Slice 3 (`firmware/`):** Zero-HAL, zero-heap C11 Cortex-M55 INT8 trunk
      executor (`micro_classifier_nn.{h,c}`) wired into `micro_classifier_heads.c`
      / `assembly.c` / `math.c` / `history.c` / `codec.c`, verified for
@@ -75,7 +79,7 @@ not append historical checkpoint logs here.
      `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,
      `T-Decision-1`) for training-data provenance and Jev non-contamination
      before any download or labeling use.
-3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,295 tests),
+3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,300 tests),
    GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (36 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on

@@ -1587,6 +1587,70 @@ as drop-in STM32N657 decision modules**, with the rover serving as **Demo Task
   model, ST compiler execution, or physical board measurement exists yet. All
   qualification and command-admission flags remain `false`.
 
+## 489. Slice 1 Implemented: Config-Driven STM32 Student Family & Training Harness (`train/`) (2026-12-11)
+
+Full `main` CI (`#48816586764` on `eb35e3a`, adding
+`docs/design/14-stm32-classifier-harness-spec.md`) passed all 5 jobs.
+Implemented **Slice 1** of the generic STM32 Cortex-M55 classifier harness
+(`DESIGN.md` §12 / §14) in `train/` with end-to-end unit coverage in
+`tests/test_train_harness.py`:
+
+- **Declarative specs & V0 STM32 bound checking (`train/specs.py`):**
+  - `HeadSpec`, `TaskSpec`, `ConvLayerSpec`, `PoolLayerSpec`,
+    `LinearLayerSpec`, `StudentSpec`, and `resolve_architecture()`.
+  - Enforces all §14 V0 static limits: `1..16` trunk layers, `1..8` heads,
+    `1..256` final trunk features (`MC_V0_HEAD_MAX_FEATURES`), `2..5` options
+    per head (`noul` strictly `2`), `<= 4,096` elements per intermediate
+    tensor (`required_arena_bytes = 2 * max_tensor_elems`), `k in {1, 3}`,
+    `stride in {1, 2}`, `pad in {0, 1}`, `groups in {1, in_c}`, and static
+    `AvgPool2d` / `global_pool`.
+- **Student family & exact folding (`train/models.py`):**
+  - `MicroClassifier(nn.Module)` supporting `mlp`, `conv2d`, and dual-branch
+    `conv2d_mlp` (spatial grid + flat auxiliary vector) with optional
+    `input_mean`/`input_inv_std` normalization buffers and typed probability
+    readout (`predict_probabilities()`).
+  - Float64-exact `fold_batchnorm_conv2d()`, `fold_batchnorm_linear()`,
+    `fold_student_batchnorm()`, and `fold_temperatures_into_heads()`.
+- **Deterministic zero-overlap splits (`train/splits.py`):**
+  - `make_split_manifest()` (sample-level or group-level `train`/`val`/`test`
+    partitioning with SHA-256 digests) and `validate_split_manifest()`
+    rejecting tampered digests or cross-split sample/index/group overlap.
+- **Multi-head trainer, calibration & checkpoints (`train/trainer.py`):**
+  - `DatasetSplit`, `LossConfig`, `TrainConfig`, and `compute_multihead_loss()`
+    supporting masked hard labels (`-1` ignored; `BCEWithLogitsLoss` for
+    `noul`, `CrossEntropyLoss` for `choice`/`score`) and soft teacher
+    distributions (`T^2 * KL` + optional Brier score) simultaneously across
+    mixed heads.
+  - Per-head validation temperature calibration (`fit_head_temperatures()`,
+    L-BFGS minimizing NLL with non-regression fallback to `1.0`),
+    `evaluate_head_metrics()` / `evaluate_student()` (accuracy, macro-F1, NLL,
+    Brier, ECE), `save_training_artifacts()` (`split_manifest.json`,
+    `metrics.json`, `checkpoint.pt`), and safe `load_checkpoint(...,
+    weights_only=True)`.
+- **Verification (`#48824483353` on `mcp-ci-test` @ `867950b`):**
+  - All active jobs passed: `Detect Scope`, `Lint, C/Arm & Fast Core Tests`
+    (`ruff check .` and `git diff --check` clean; **1,300 passed, 1 expected
+    QDQ xfail** in `332.75 s`).
+  - `tests/test_train_harness.py` (5 test groups) verified V0 bound
+    enforcement, grouped split determinism and overlap/tamper rejection,
+    BatchNorm + temperature folding exactness (`< 1e-6`), hard-label MLP
+    convergence with masked labels and `weights_only=True` checkpoint
+    round-trip, and dual-branch `(2, 8, 8) + 4` `conv2d_mlp` convergence with
+    soft teacher KL+Brier and mixed hard/soft heads.
+- **Failed temporary runs retained (`mcp-ci-test`):**
+  - `#48817923847` (`5eb423c`): 7 Ruff lint errors (`RUF022` in
+    `train/__init__.py`, 4× `RUF046` and 2× `TRY004` in `train/splits.py`);
+    fixed in `457e59d`.
+  - `#48822461721` (`457e59d`): Ruff clean and `1,299/1,300` passed;
+    `test_mlp_hard_label_training_convergence_and_artifacts` reached
+    `val_post_calibration["mean_accuracy"] = 0.8642` vs `>= 0.88` on a
+    360-sample synthetic fixture; increased synthetic fixture size to `600`
+    samples (`60` epochs, `lr = 1e-2`) in `867950b` (`#48824483353`, PASS).
+- **Evidence limits:** Synthetic unit fixtures only — no trained rover/task
+  student, INT8 dual export (Slice 2), C11 neural trunk executor (Slice 3),
+  ST Edge AI Core run, or STM32N6570-DK board measurement exists yet. All
+  qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

@@ -31,11 +31,20 @@ from interface.protocol import (
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = tuple(
     ROOT / "firmware" / f"micro_classifier_{name}.c"
-    for name in ("codec", "history", "math", "heads", "assembly", "rules")
+    for name in ("codec", "history", "math", "heads", "assembly", "rules", "nn")
 )
 HEADERS = tuple(
     ROOT / "firmware/include" / f"micro_classifier_{name}.h"
-    for name in ("protocol", "codec", "history", "math", "heads", "assembly", "rules")
+    for name in (
+        "protocol",
+        "codec",
+        "history",
+        "math",
+        "heads",
+        "assembly",
+        "rules",
+        "nn",
+    )
 )
 
 
@@ -186,6 +195,95 @@ class CRulesMemory(ctypes.Structure):
         ("initialized", ctypes.c_uint8),
     ]
 
+
+class CNNLayerDesc(ctypes.Structure):
+    _fields_ = [
+        ("op", ctypes.c_uint8),
+        ("activation", ctypes.c_uint8),
+        ("in_c", ctypes.c_uint16),
+        ("in_h", ctypes.c_uint16),
+        ("in_w", ctypes.c_uint16),
+        ("out_c", ctypes.c_uint16),
+        ("out_h", ctypes.c_uint16),
+        ("out_w", ctypes.c_uint16),
+        ("k_h", ctypes.c_uint8),
+        ("k_w", ctypes.c_uint8),
+        ("stride_h", ctypes.c_uint8),
+        ("stride_w", ctypes.c_uint8),
+        ("pad_h", ctypes.c_uint8),
+        ("pad_w", ctypes.c_uint8),
+        ("groups", ctypes.c_uint8),
+        ("in_zero_point", ctypes.c_int8),
+        ("out_zero_point", ctypes.c_int8),
+        ("in_scale", ctypes.c_float),
+        ("out_scale", ctypes.c_float),
+        ("weights", ctypes.POINTER(ctypes.c_int8)),
+        ("weight_count", ctypes.c_size_t),
+        ("biases", ctypes.POINTER(ctypes.c_int32)),
+        ("bias_count", ctypes.c_size_t),
+        ("out_multipliers", ctypes.POINTER(ctypes.c_float)),
+        ("multiplier_count", ctypes.c_size_t),
+    ]
+
+
+class CNNHeadDesc(ctypes.Structure):
+    _fields_ = [
+        ("question_id", ctypes.c_uint8),
+        ("answer_type", ctypes.c_uint8),
+        ("option_count", ctypes.c_uint8),
+        ("_pad", ctypes.c_uint8),
+        ("weights", ctypes.POINTER(ctypes.c_float)),
+        ("weight_count", ctypes.c_size_t),
+        ("biases", ctypes.POINTER(ctypes.c_float)),
+        ("bias_count", ctypes.c_size_t),
+    ]
+
+
+class CNNModelDesc(ctypes.Structure):
+    _fields_ = [
+        ("abi_version", ctypes.c_uint16),
+        ("model_version", ctypes.c_uint16),
+        ("catalogue_version", ctypes.c_uint16),
+        ("input_count", ctypes.c_uint16),
+        ("grid_count", ctypes.c_uint16),
+        ("aux_count", ctypes.c_uint16),
+        ("feature_count", ctypes.c_uint16),
+        ("layer_count", ctypes.c_uint16),
+        ("spatial_layer_count", ctypes.c_uint16),
+        ("head_count", ctypes.c_uint16),
+        ("input_zero_point", ctypes.c_int8),
+        ("aux_zero_point", ctypes.c_int8),
+        ("feature_zero_point", ctypes.c_int8),
+        ("_pad", ctypes.c_uint8),
+        ("input_scale", ctypes.c_float),
+        ("aux_scale", ctypes.c_float),
+        ("feature_scale", ctypes.c_float),
+        ("input_mean", ctypes.POINTER(ctypes.c_float)),
+        ("input_inv_std", ctypes.POINTER(ctypes.c_float)),
+        ("layers", ctypes.POINTER(CNNLayerDesc)),
+        ("heads", ctypes.POINTER(CNNHeadDesc)),
+        ("required_arena_bytes", ctypes.c_size_t),
+    ]
+
+
+class CNNWorkspace(ctypes.Structure):
+    _fields_ = [
+        ("arena", ctypes.POINTER(ctypes.c_int8)),
+        ("arena_bytes", ctypes.c_size_t),
+        ("features", ctypes.POINTER(ctypes.c_float)),
+        ("feature_cap", ctypes.c_size_t),
+    ]
+
+
+CNNTrunkFn = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_float),
+    ctypes.c_size_t,
+    ctypes.POINTER(CNNWorkspace),
+    ctypes.POINTER(ctypes.c_float),
+    ctypes.c_size_t,
+)
 
 CPacketHandler = ctypes.CFUNCTYPE(None, ctypes.POINTER(CPacket), ctypes.c_void_p)
 
@@ -379,6 +477,31 @@ def bind_native(path):
                 ctypes.POINTER(CRulesConfig),
                 ctypes.POINTER(CRulesSettings),
                 ctypes.POINTER(CHostAction),
+            ],
+        ),
+        "mc_nn_validate_model": (ctypes.c_int, [ctypes.POINTER(CNNModelDesc)]),
+        "mc_nn_trunk_cpu": (
+            ctypes.c_int,
+            [
+                ctypes.c_void_p,
+                float_pointer,
+                ctypes.c_size_t,
+                ctypes.POINTER(CNNWorkspace),
+                float_pointer,
+                ctypes.c_size_t,
+            ],
+        ),
+        "mc_nn_infer": (
+            ctypes.c_int,
+            [
+                ctypes.POINTER(CNNModelDesc),
+                CNNTrunkFn,
+                ctypes.c_void_p,
+                float_pointer,
+                ctypes.c_size_t,
+                ctypes.POINTER(CNNWorkspace),
+                ctypes.POINTER(CAnswer),
+                ctypes.c_size_t,
             ],
         ),
     }

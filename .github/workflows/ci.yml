@@ -159,7 +159,10 @@ jobs:
               assert not obj["unbounded_dynamic_functions"], f"Unbounded dynamic stack in {obj['source']}"
 
           for obj in report["objects"]:
-              if obj["target"] != "arm" or obj["source"] != "firmware/micro_classifier_rules.c":
+              if obj["target"] != "arm" or obj["source"] not in (
+                  "firmware/micro_classifier_rules.c",
+                  "firmware/micro_classifier_nn.c",
+              ):
                   continue
               if obj["optimization"] not in ("-O2", "-Os"):
                   continue
@@ -169,7 +172,7 @@ jobs:
               lines.extend(
                   [
                       "",
-                      f"#### `firmware/micro_classifier_rules.c` (`{obj['optimization']}`) — Sections: {sec_str}",
+                      f"#### `{obj['source']}` (`{obj['optimization']}`) — Sections: {sec_str}",
                       "",
                       "| Function (`.su`) | Stack (B) | Qualifier |",
                       "| --- | ---: | --- |",
@@ -245,6 +248,7 @@ jobs:
               firmware/micro_classifier_heads.c \
               firmware/micro_classifier_assembly.c \
               firmware/micro_classifier_rules.c \
+              firmware/micro_classifier_nn.c \
               firmware/qemu/startup_m55.c \
               firmware/qemu/test_m55_runner.c \
               -lm -lc -lnosys \

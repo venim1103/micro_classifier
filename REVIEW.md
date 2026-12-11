@@ -1714,6 +1714,79 @@ Implemented **Slice 2** of the generic STM32 Cortex-M55 classifier harness
   ST Edge AI Core 4.0.1 compilation, and STM32N6570-DK board measurements do
   not yet exist. All qualification and command-admission flags remain `false`.
 
+## 491. Slice 3 Implemented: Portable C11 Cortex-M55 INT8 Trunk Executor & QEMU Parity (`firmware/micro_classifier_nn.{h,c}`) (2026-12-11)
+
+Full `main` CI (`#48848966092` on `1cef39a`, Slice 2) passed all 5 jobs.
+Implemented **Slice 3** of the generic STM32 Cortex-M55 classifier harness
+(`DESIGN.md` §12 / §§14.4–14.6) across `firmware/`, `interface/native_verify.py`,
+`firmware/qemu/test_m55_runner.c`, `.github/workflows/{ci,lab}.yml`, and
+`tests/test_nn_c_parity.py`:
+
+- **C11 ABI & zero-HAL INT8 trunk executor (`firmware/include/micro_classifier_nn.h`,
+  `firmware/micro_classifier_nn.c`):**
+  - Strict ISO C11 (`-std=c11 -Wall -Wextra -Werror -pedantic -Wshadow`), zero
+    HAL, zero heap, zero mutable global state, `#error` on `__FAST_MATH__` /
+    `__FINITE_MATH_ONLY__`, and IEEE-754 binary32/binary64 `_Static_assert`s.
+  - Defines ABI v1 descriptors (`mc_nn_layer_desc`, `mc_nn_head_desc`,
+    `mc_nn_model_desc`, `mc_nn_workspace`) with §14.4 static limits
+    (`MC_NN_MAX_LAYERS=16`, `MC_NN_MAX_HEADS=8`, `MC_NN_MAX_FEATURES=256`,
+    `MC_NN_MAX_TENSOR_ELEMS=4096`) and the backend-agnostic `mc_nn_trunk_fn`
+    swap-in hook for ST Neural-ART (`ll_aton`) offload.
+  - `mc_nn_validate_model()` enforces fail-closed ABI, `uint64_t`-safe shape
+    continuity, scale/zero-point alignment across layers (including quantized
+    and float auxiliary concatenation), `required_arena_bytes >= 2 * max_elems`,
+    unique head `question_id`s, and finite weights/biases/scales.
+  - `mc_nn_trunk_cpu()` runs ping-pong `int8_t` Conv2D (`groups=1` and
+    depthwise `groups=in_c`), AvgPool2D, and Linear with exact `int32_t` MACs,
+    `rint()` round-to-nearest-even requantization, fused ReLU
+    (`q_min = out_zero_point`), and single final dequantization.
+  - `mc_nn_infer()` dispatches `trunk_fn` (defaulting to `mc_nn_trunk_cpu`),
+    validates finite features, evaluates `1..8` typed heads via
+    `mc_v0_dense_head()` + `mc_v0_sigmoid()` / `mc_v0_softmax()` (with an exact
+    binary64 3-option fallback for generic heads) and Jev confidence into staged
+    storage before atomically updating `answers_out`.
+- **Host ctypes bindings, build audit, QEMU runner & parity tests:**
+  - Registered `micro_classifier_nn.{h,c}` in `interface/native_verify.py`
+    (`SOURCES`/`HEADERS` + `CNN*` ctypes structs/bindings), expanding
+    `interface/build_audit.py` from 36 to 42 host + Cortex-M55 objects.
+  - Added `test_nn_trunk_and_infer()` to `firmware/qemu/test_m55_runner.c` and
+    linked `micro_classifier_nn.c` in `.github/workflows/{ci,lab}.yml` (plus
+    per-function `.su`/symbol audit reporting in `ci.yml`).
+  - Added `tests/test_nn_c_parity.py` compiling Slice 2 generated
+    `<model>_weights.c` under `-Werror -Wshadow -pedantic` and asserting `0`-LSB
+    INT8 trunk parity and `<= 1e-6` feature/probability/confidence/CRC32-wire
+    parity across MLP, dual-branch depthwise `conv2d_mlp` (with generic
+    3-option head), direct-concat float aux, pure 1D-kernel `conv2d`, custom
+    `CNNTrunkFn` NPU hook, atomicity guards, and `-ffast-math` rejection.
+- **Verification (`#48851195556` on `mcp-ci-test` @ `3b88705`; attempt 1 hit
+  Ubuntu `apt` mirror throttling on two jobs, `rerun_failed` passed 4/4):**
+  - `Lint, C/Arm & Fast Core Tests`: Ruff & `git diff --check` clean; **1,309
+    passed, 1 expected QDQ xfail** in `196.85 s`.
+  - `C Static Analysis & Cortex-M55 Build Audit`: GCC `-fanalyzer`, Clang C11,
+    42 objects (`-O0`/`-O2`/`-Os`), zero unbounded dynamic stack.
+    - `firmware/micro_classifier_nn.c` at **`-O2`**: `.text = 5,096 B`,
+      `.rodata = 0 B`, max stack `384 B` (`mc_nn_infer`), `run_conv2d = 152 B`,
+      `mc_nn_validate_model = 96 B`, `run_avgpool2d = 72 B`,
+      `mc_nn_trunk_cpu = 56 B`, `run_linear = 48 B`, dynamic stack `none`;
+      deepest static call chain excl. `libm` = `2,512 B` (`384 + 2,128` in
+      `mc_v0_dense_head`).
+    - `firmware/micro_classifier_nn.c` at **`-Os`**: `.text = 4,552 B`,
+      `.rodata = 0 B`, max stack `392 B` (`mc_nn_infer`), `run_conv2d = 128 B`,
+      `mc_nn_validate_model = 96 B`, `run_avgpool2d = 64 B`,
+      `mc_nn_trunk_cpu = 56 B`, `run_linear = 56 B`,
+      `normalized_input_at = 8 B`, `finite_positive_f32 = 0 B`, dynamic stack
+      `none`; deepest static call chain excl. `libm` = `2,528 B` (`392 + 2,136`
+      in `mc_v0_dense_head`).
+    - All other 6 `firmware/*.c` objects unchanged (`micro_classifier_rules.c`
+      remains `10,740 B` / `736 B` at `-O2`, `9,660 B` / `728 B` at `-Os`).
+  - `Cortex-M55 Linked Execution (QEMU mps3-an547)`:
+    - `-O2` ELF: `46,304 B` text / `296 B` data / `16,408 B` bss — `ALL CHECKS PASSED`.
+    - `-Os` ELF: `43,576 B` text / `296 B` data / `16,408 B` bss — `ALL CHECKS PASSED`.
+- **Evidence limits:** Host/QEMU Cortex-M55 synthetic parity evidence only — no
+  trained Demo Task #1 rover student (Slice 4), ST Edge AI Core 4.0.1
+  compilation, or physical STM32N6570-DK board measurement exists yet. All
+  qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

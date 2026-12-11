@@ -14,6 +14,7 @@
 #include "micro_classifier_heads.h"
 #include "micro_classifier_history.h"
 #include "micro_classifier_math.h"
+#include "micro_classifier_nn.h"
 #include "micro_classifier_rules.h"
 
 void qemu_puts(const char *text);
@@ -1021,6 +1022,247 @@ static void test_rules_flank_memory(void) {
           "mem_ttl_expired_allows_right");
 }
 
+typedef struct {
+    float values[2];
+    mc_v0_result status;
+    uint32_t *call_count;
+} mock_npu_ctx;
+
+static mc_v0_result mock_npu_trunk(const void *trunk_ctx, const float *inputs,
+                                   size_t input_count, mc_nn_workspace *ws,
+                                   float *features_out, size_t feature_cap) {
+    (void)inputs;
+    (void)input_count;
+    (void)ws;
+    const mock_npu_ctx *ctx = (const mock_npu_ctx *)trunk_ctx;
+    if (ctx == NULL || feature_cap < 2u) {
+        return MC_V0_ERROR_ARGUMENT;
+    }
+    if (ctx->call_count != NULL) {
+        ++(*ctx->call_count);
+    }
+    if (ctx->status != MC_NN_OK) {
+        return ctx->status;
+    }
+    features_out[0] = ctx->values[0];
+    features_out[1] = ctx->values[1];
+    return MC_NN_OK;
+}
+
+static void test_nn_trunk_and_infer(void) {
+    /* Exact-arithmetic dual-branch conv2d_mlp:
+     * grid (1, 2, 2) + aux (2) -> Conv2D(1->2, 1x1, ReLU) -> DWConv2D(2, 3x3, pad=1)
+     * -> AvgPool2D(2x2, ties-to-even 1.5->2) -> aux concat (4) -> Linear(4->2, ReLU)
+     * -> 4 typed heads (NOUL, CHOICE-4, SCORE-4, CHOICE-5) + 128 B wire round-trip.
+     */
+    static const int8_t l0_w[2] = {INT8_C(2), INT8_C(-2)};
+    static const int32_t l0_b[2] = {INT32_C(0), INT32_C(2)};
+    static const float l0_m[2] = {1.0f, 1.0f};
+
+    static const int8_t l1_w[18] = {
+        INT8_C(0), INT8_C(0), INT8_C(0), INT8_C(0), INT8_C(1), INT8_C(1),
+        INT8_C(0), INT8_C(0), INT8_C(0), INT8_C(0), INT8_C(0), INT8_C(0),
+        INT8_C(0), INT8_C(1), INT8_C(0), INT8_C(0), INT8_C(0), INT8_C(0),
+    };
+    static const int32_t l1_b[2] = {INT32_C(0), INT32_C(0)};
+    static const float l1_m[2] = {1.0f, 1.0f};
+
+    static const int8_t l3_w[8] = {
+        INT8_C(1), INT8_C(1), INT8_C(1), INT8_C(0),
+        INT8_C(0), INT8_C(0), INT8_C(1), INT8_C(2),
+    };
+    static const int32_t l3_b[2] = {INT32_C(0), INT32_C(0)};
+    static const float l3_m[2] = {2.0f, 2.0f};
+
+    static const float h0_w[2] = {1.0f, 0.0f};
+    static const float h0_b[1] = {0.0f};
+    static const float h1_w[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    static const float h1_b[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    static const float h2_w[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    static const float h2_b[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    static const float h3_w[10] = {
+        0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+    };
+    static const float h3_b[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+
+    static const mc_nn_layer_desc layers[4] = {
+        {
+            .op = MC_NN_OP_CONV2D,
+            .activation = MC_NN_ACT_RELU,
+            .in_c = 1u, .in_h = 2u, .in_w = 2u,
+            .out_c = 2u, .out_h = 2u, .out_w = 2u,
+            .k_h = 1u, .k_w = 1u, .stride_h = 1u, .stride_w = 1u,
+            .pad_h = 0u, .pad_w = 0u, .groups = 1u,
+            .in_zero_point = INT8_C(0), .out_zero_point = (int8_t)(-128),
+            .in_scale = 0.5f, .out_scale = 0.5f,
+            .weights = l0_w, .weight_count = 2u,
+            .biases = l0_b, .bias_count = 2u,
+            .out_multipliers = l0_m, .multiplier_count = 2u,
+        },
+        {
+            .op = MC_NN_OP_CONV2D,
+            .activation = MC_NN_ACT_NONE,
+            .in_c = 2u, .in_h = 2u, .in_w = 2u,
+            .out_c = 2u, .out_h = 2u, .out_w = 2u,
+            .k_h = 3u, .k_w = 3u, .stride_h = 1u, .stride_w = 1u,
+            .pad_h = 1u, .pad_w = 1u, .groups = 2u,
+            .in_zero_point = (int8_t)(-128), .out_zero_point = INT8_C(0),
+            .in_scale = 0.5f, .out_scale = 0.5f,
+            .weights = l1_w, .weight_count = 18u,
+            .biases = l1_b, .bias_count = 2u,
+            .out_multipliers = l1_m, .multiplier_count = 2u,
+        },
+        {
+            .op = MC_NN_OP_AVGPOOL2D,
+            .activation = MC_NN_ACT_NONE,
+            .in_c = 2u, .in_h = 2u, .in_w = 2u,
+            .out_c = 2u, .out_h = 1u, .out_w = 1u,
+            .k_h = 2u, .k_w = 2u, .stride_h = 2u, .stride_w = 2u,
+            .pad_h = 0u, .pad_w = 0u, .groups = 0u,
+            .in_zero_point = INT8_C(0), .out_zero_point = INT8_C(0),
+            .in_scale = 0.5f, .out_scale = 0.5f,
+            .weights = NULL, .weight_count = 0u,
+            .biases = NULL, .bias_count = 0u,
+            .out_multipliers = NULL, .multiplier_count = 0u,
+        },
+        {
+            .op = MC_NN_OP_LINEAR,
+            .activation = MC_NN_ACT_RELU,
+            .in_c = 4u, .in_h = 1u, .in_w = 1u,
+            .out_c = 2u, .out_h = 1u, .out_w = 1u,
+            .k_h = 0u, .k_w = 0u, .stride_h = 0u, .stride_w = 0u,
+            .pad_h = 0u, .pad_w = 0u, .groups = 0u,
+            .in_zero_point = INT8_C(0), .out_zero_point = (int8_t)(-128),
+            .in_scale = 0.5f, .out_scale = 0.25f,
+            .weights = l3_w, .weight_count = 8u,
+            .biases = l3_b, .bias_count = 2u,
+            .out_multipliers = l3_m, .multiplier_count = 2u,
+        },
+    };
+
+    static const mc_nn_head_desc heads[4] = {
+        {1u, MC_V0_TYPE_NOUL, 2u, 0u, h0_w, 2u, h0_b, 1u},
+        {2u, MC_V0_TYPE_CHOICE, 4u, 0u, h1_w, 8u, h1_b, 4u},
+        {3u, MC_V0_TYPE_SCORE, 4u, 0u, h2_w, 8u, h2_b, 4u},
+        {4u, MC_V0_TYPE_CHOICE, 5u, 0u, h3_w, 10u, h3_b, 5u},
+    };
+
+    static const mc_nn_model_desc model = {
+        .abi_version = MC_NN_ABI_VERSION,
+        .model_version = 1u,
+        .catalogue_version = MC_V0_CATALOGUE_VERSION,
+        .input_count = 6u,
+        .grid_count = 4u,
+        .aux_count = 2u,
+        .feature_count = 2u,
+        .layer_count = 4u,
+        .spatial_layer_count = 3u,
+        .head_count = 4u,
+        .input_zero_point = INT8_C(0),
+        .aux_zero_point = INT8_C(0),
+        .feature_zero_point = (int8_t)(-128),
+        ._pad = 0u,
+        .input_scale = 0.5f,
+        .aux_scale = 0.5f,
+        .feature_scale = 0.25f,
+        .input_mean = NULL,
+        .input_inv_std = NULL,
+        .layers = layers,
+        .heads = heads,
+        .required_arena_bytes = 16u,
+    };
+
+    check(mc_nn_validate_model(&model) == MC_NN_OK, "nn_validate_model_ok");
+
+    int8_t arena[16] = {0};
+    float features[2] = {0.0f, 0.0f};
+    mc_nn_workspace ws = {arena, sizeof(arena), features, 2u};
+    const float inputs[6] = {1.0f, -0.5f, 2.0f, 0.0f, 1.0f, -1.0f};
+    mc_v0_answer answers[4];
+    memset(answers, 0, sizeof(answers));
+
+    check(mc_nn_infer(&model, NULL, NULL, inputs, 6u, &ws, answers, 4u) == MC_NN_OK,
+          "nn_infer_cpu_ok");
+    /* layer_count=4 (even) -> final int8_t output sits in arena[0..1] == {-114, -128}. */
+    check(arena[0] == (int8_t)(-114) && arena[1] == (int8_t)(-128),
+          "nn_trunk_cpu_exact_int8_0lsb");
+    check(features[0] == 3.5f && features[1] == 0.0f, "nn_trunk_cpu_exact_features");
+    check(answers[0].selected == 1u && answers[0].confidence == -1.0f &&
+              answers[0].probabilities[1] > 0.97f &&
+              answers[1].selected == 1u && answers[1].confidence > 0.85f &&
+              answers[2].selected == 3u && answers[2].confidence > 0.85f &&
+              answers[3].selected == 2u && answers[3].confidence > 0.80f,
+          "nn_infer_cpu_typed_heads");
+
+    /* Encode/decode full 128-byte protocol v0 decision wire frame. */
+    mc_v0_decision dec = {0};
+    dec.sequence = 7u;
+    dec.timestamp_us = 350000u;
+    dec.latency_us = 500u;
+    dec.status = MC_V0_STATUS_OK;
+    dec.model_version = model.model_version;
+    dec.catalogue_version = model.catalogue_version;
+    dec.answer_mask = 15u;
+    memcpy(dec.answers, answers, sizeof(answers));
+    uint8_t wire[MC_V0_MAX_FRAME_SIZE];
+    size_t written = 0u;
+    mc_v0_decision roundtrip = {0};
+    check(mc_v0_encode_decision(&dec, wire, sizeof(wire), &written) == MC_V0_ENCODE_OK &&
+              written == MC_V0_MAX_FRAME_SIZE &&
+              mc_v0_decode_decision(wire, written, &roundtrip) == MC_V0_DECODE_OK &&
+              roundtrip.answers[0].selected == 1u && roundtrip.answers[2].selected == 3u,
+          "nn_infer_wire_roundtrip_128b");
+
+    /* Custom mc_nn_trunk_fn NPU swap-in hook (without CPU arena needed). */
+    uint32_t npu_calls = 0u;
+    mock_npu_ctx npu = {{-3.5f, 0.0f}, MC_NN_OK, &npu_calls};
+    float npu_features[2] = {0.0f, 0.0f};
+    mc_nn_workspace npu_ws = {NULL, 0u, npu_features, 2u};
+    mc_v0_answer npu_answers[4];
+    memset(npu_answers, 0, sizeof(npu_answers));
+    check(mc_nn_infer(&model, mock_npu_trunk, &npu, inputs, 6u, &npu_ws, npu_answers, 4u) ==
+                  MC_NN_OK &&
+              npu_calls == 1u && npu_answers[0].selected == 0u &&
+              npu_answers[0].probabilities[0] > 0.97f,
+          "nn_infer_npu_hook_swap");
+
+    /* Negative & atomicity guards: answers buffer must remain byte-for-byte untouched. */
+    mc_v0_answer sentinel[4];
+    memcpy(sentinel, answers, sizeof(sentinel));
+
+    mc_nn_model_desc bad_abi = model;
+    bad_abi.abi_version = 99u;
+    check(mc_nn_validate_model(&bad_abi) == MC_V0_ERROR_ARGUMENT &&
+              mc_nn_infer(&bad_abi, NULL, NULL, inputs, 6u, &ws, sentinel, 4u) ==
+                  MC_V0_ERROR_ARGUMENT &&
+              memcmp(sentinel, answers, sizeof(sentinel)) == 0,
+          "nn_reject_bad_abi_atomic");
+
+    mc_nn_workspace short_ws = {arena, 8u, features, 2u};
+    check(mc_nn_infer(&model, NULL, NULL, inputs, 6u, &short_ws, sentinel, 4u) ==
+                  MC_V0_ERROR_LENGTH &&
+              memcmp(sentinel, answers, sizeof(sentinel)) == 0,
+          "nn_reject_short_arena_atomic");
+
+    float nan_in[6] = {1.0f, NAN, 2.0f, 0.0f, 1.0f, -1.0f};
+    check(mc_nn_infer(&model, NULL, NULL, nan_in, 6u, &ws, sentinel, 4u) ==
+                  MC_V0_ERROR_DECISION &&
+              memcmp(sentinel, answers, sizeof(sentinel)) == 0,
+          "nn_reject_nan_input_atomic");
+
+    mock_npu_ctx bad_npu = {{NAN, 0.0f}, MC_NN_OK, NULL};
+    check(mc_nn_infer(&model, mock_npu_trunk, &bad_npu, inputs, 6u, &npu_ws, sentinel, 4u) ==
+                  MC_V0_ERROR_DECISION &&
+              memcmp(sentinel, answers, sizeof(sentinel)) == 0,
+          "nn_reject_npu_nan_feature_atomic");
+
+    mock_npu_ctx fail_npu = {{0.0f, 0.0f}, MC_V0_ERROR_DECISION, NULL};
+    check(mc_nn_infer(&model, mock_npu_trunk, &fail_npu, inputs, 6u, &npu_ws, sentinel, 4u) ==
+                  MC_V0_ERROR_DECISION &&
+              memcmp(sentinel, answers, sizeof(sentinel)) == 0,
+          "nn_reject_npu_error_atomic");
+}
+
 int main(void) {
     qemu_puts("[QEMU-M55] Starting Cortex-M55 hard-float reference suite...\n");
     test_codec_and_golden();
@@ -1031,6 +1273,7 @@ int main(void) {
     test_rules_engine();
     test_host_action_wire_consumer();
     test_rules_flank_memory();
+    test_nn_trunk_and_infer();
     if (g_failures == 0) {
         qemu_puts("[QEMU-M55] ALL CHECKS PASSED\n");
         return 0;

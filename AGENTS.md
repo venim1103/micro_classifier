@@ -32,19 +32,19 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§490 (2026-12-10/11) for the whole-repository
+Read [REVIEW.md][review] §474-§491 (2026-12-10/11) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
 ticks; Cortex-M55 `.text` `10,740 B` / `736 B` max stack at `-O2`, `9,660 B` /
 `728 B` at `-Os`; `main` CI `#48730904971` 5/5 PASS), the **2026-12-11
-priority reset** to the generic STM32 Cortex-M55 classifier harness
-(`6fe8843`, §14 technical spec `eb35e3a`), **Slice 1 completion** (`b52e935`,
-`train/` student family & calibration), and **Slice 2 completion**
-(`export/harness_export.py` dual INT8 C11 weight bundle + opset-13 QDQ ONNX
-trunk exporter, `1,304` fast tests passing on `#48842367288`). Historical
-checkpoints §§1-473 are indexed through the [REVIEW.md][review] Reading Map; do
-not append historical checkpoint logs here.
+priority reset** (`6fe8843`, §14 technical spec `eb35e3a`), **Slice 1**
+(`b52e935`, `train/`), **Slice 2** (`1cef39a`, `export/harness_export.py`), and
+**Slice 3 completion** (`firmware/micro_classifier_nn.{h,c}`: Cortex-M55 `.text`
+`5,096 B` / `384 B` max stack at `-O2`, `4,552 B` / `392 B` at `-Os`, `0`
+dynamic stack; QEMU `mps3-an547` `-O2`/`-Os` PASS; `1,309` fast tests passing on
+`#48851195556`). Historical checkpoints §§1-473 are indexed through the
+[REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
@@ -60,12 +60,14 @@ not append historical checkpoint logs here.
      (`<model>_weights.{h,c}`), static opset-13 INT8 QDQ ONNX trunks
      (`<model>_trunk_int8.onnx`), golden parity vectors (`<model>_golden.json`),
      and trained-trunk manifests (`tests/test_harness_export.py`).
-   - **Slice 3 (`firmware/`) — NEXT:** Zero-HAL, zero-heap C11 Cortex-M55 INT8
-     trunk executor (`micro_classifier_nn.{h,c}`) wired into
-     `micro_classifier_heads.c` / `assembly.c` / `math.c` / `history.c` /
-     `codec.c`, verified for PyTorch-vs-INT8-vs-C11/QEMU `mps3-an547`
-     (`-O2`/`-Os`) parity and `.su` stack / `.text` budgets.
-   - **Slice 4 (Demo Task #1 & HIL):** Train, export, and benchmark a compact
+   - **Slice 3 (`firmware/`) — DONE (§491):** Zero-HAL, zero-heap C11
+     Cortex-M55 INT8 trunk executor (`micro_classifier_nn.{h,c}`) with
+     `mc_nn_trunk_fn` NPU swap-in hook wired into `micro_classifier_heads.c` /
+     `math.c` / `codec.c`, verified for `0`-LSB INT8 & `<= 1e-6` wire parity on
+     host C11 (`tests/test_nn_c_parity.py`) and QEMU `mps3-an547` (`-O2`/`-Os`)
+     with `.su` stack and `.text` audits.
+   - **Slice 4 (Demo Task #1 & HIL) — NEXT:** Unlock `model_version >= 1` on
+     `catalogue_version == 1`, train, export, and benchmark a compact
      (`< 32 KiB` INT8) rover classifier through the generic harness against the
      frozen `a3c7e56` rules baseline with zero core runtime changes, plus a
      minimal UART/USB HIL runner scaffold for STM32N6570-DK.
@@ -81,8 +83,8 @@ not append historical checkpoint logs here.
      `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,
      `T-Decision-1`) for training-data provenance and Jev non-contamination
      before any download or labeling use.
-3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,304 tests),
-   GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (36 objects),
+3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,309 tests),
+   GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (42 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on
    `main`/PRs. `lab.yml` provides opt-in `workflow_dispatch` tasks

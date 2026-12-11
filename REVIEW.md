@@ -1651,6 +1651,69 @@ Implemented **Slice 1** of the generic STM32 Cortex-M55 classifier harness
   ST Edge AI Core run, or STM32N6570-DK board measurement exists yet. All
   qualification and command-admission flags remain `false`.
 
+## 490. Slice 2 Implemented: Dual INT8 C11 Weight Bundle & Opset-13 QDQ ONNX Exporter (`export/harness_export.py`) (2026-12-11)
+
+Full `main` CI (`#48834072084` on `b52e935`, Slice 1) passed all 5 jobs.
+Implemented **Slice 2** of the generic STM32 Cortex-M55 classifier harness
+(`DESIGN.md` §12 / §14.3) in `export/harness_export.py` with unit coverage in
+`tests/test_harness_export.py`:
+
+- **Quantization & Python C11-parity reference (`export/harness_export.py`):**
+  - `asymmetric_qparams()` and `quantize_student()` accept a folded
+    `MicroClassifier` or `weights_only=True` `checkpoint.pt` path; calibrate
+    asymmetric per-tensor signed INT8 activation scales/zero-points (exact `0.0`
+    representability, `zp = -128` for ReLU outputs, unified concat-domain
+    `(aux_scale, aux_zero_point)` for dual-branch `conv2d_mlp` with post-fusion
+    linear layers), symmetric per-output-channel signed INT8 weights (`[-127,
+    127]`, `zp = 0`), `int32` biases (`BIAS_Q_CLAMP = 2_000_000_000`), and
+    `float32` per-channel effective multipliers `(in_scale * w_scale[c]) /
+    out_scale`.
+  - `run_quantized_reference()` mirrors §14.3 / §14.4 C11 integer arithmetic
+    (`int32` Conv2D for `groups=1` and depthwise `groups=in_c`, `int32`
+    AvgPool2D, `int32` Linear, round-to-nearest-even `np.rint` requantization
+    with fused ReLU `q_min = out_zero_point`, single final dequantization,
+    `float32` temperature-folded heads, sign-stable sigmoid/softmax, and Jev
+    confidence matching `mc_v0_answer_confidence()`).
+- **Dual export artifacts (`render_c11_weights`, `export_onnx_trunk`,
+  `export_student_bundle`):**
+  - Emits zero-HAL ISO C11 `<model>_weights.h` and `<model>_weights.c` with
+    designated initializers matching `mc_nn_layer_desc`, `mc_nn_head_desc`, and
+    `mc_nn_model_desc` (`ABI_VERSION = 1`).
+  - Reuses `export.m1a.export_float` and `export.m1a.quantize_model` to emit
+    static opset-13 float + signed INT8 QDQ ONNX trunks
+    (`<model>_trunk_float.onnx`, `<model>_trunk_int8.prepared.onnx`,
+    `<model>_trunk_int8.onnx`), verified with `onnx.checker.check_model(...,
+    full_check=True)`.
+  - Emits `<model>_golden.json` (`micro-classifier/harness-golden/1`, including
+    per-layer `int8` SHA-256 digests and protocol v0 CRC32 `wire_frame_hex`
+    when wire-compatible) and `<model>_manifest.json`
+    (`micro-classifier/trained-trunk/1`, `untrained = False`, all
+    `qualification_flags = False`, file sizes/SHA-256 digests, caller arena
+    totals, and float vs. C11-INT8 vs. ORT-QDQ parity).
+- **Verification (`#48842367288` on `mcp-ci-test` @ `40bcd7f`):**
+  - All active jobs passed: `Detect Scope`, `Lint, C/Arm & Fast Core Tests`
+    (`ruff check .` and `git diff --check` clean; **1,304 passed, 1 expected
+    QDQ xfail** in `258.96 s`).
+  - `tests/test_harness_export.py` verified asymmetric qparams, trained 4-head
+    MLP (`catalogue_version = 0`, `model_version = 2`) dual export + protocol
+    v0 CRC32 `decode_decision` round-trip, dual-branch `(2, 8, 8) + 4`
+    depthwise `conv2d_mlp` (`< 32 KiB` weights, unified concat domain),
+    direct-concat `conv2d_mlp`, pure 4D `conv2d` (`[1, 2, 8, 8]`), relative
+    feature RMSE (`< 8%` of feature RMS and `< 0.15` absolute), per-head argmax
+    agreement (`>= 90%`) and mean probability error (`< 0.05`), plus unsafe-name
+    and non-empty-output guards.
+- **Failed temporary run retained (`mcp-ci-test`):**
+  - `#48838845822` (`fdbbf9c`): Ruff clean and `1,302/1,304` passed; two
+    synthetic export tests calibrated min/max on only 32 training samples and
+    checked unscaled feature RMSE (`0.1100` vs `< 0.05` on MLP; `0.1115` vs
+    `< 0.08` on ORT QDQ Conv2D+MLP). Fixed in `40bcd7f` by calibrating on the
+    full training split and checking scale-normalized relative RMSE + per-head
+    probability/argmax parity (`#48842367288`, PASS).
+- **Evidence limits:** Synthetic unit fixtures only — C11 neural trunk executor
+  (Slice 3), QEMU Cortex-M55 parity execution, trained rover student (Slice 4),
+  ST Edge AI Core 4.0.1 compilation, and STM32N6570-DK board measurements do
+  not yet exist. All qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

@@ -12,6 +12,7 @@
 #include "micro_classifier_assembly.h"
 #include "micro_classifier_codec.h"
 #include "micro_classifier_heads.h"
+#include "micro_classifier_hil.h"
 #include "micro_classifier_history.h"
 #include "micro_classifier_math.h"
 #include "micro_classifier_nn.h"
@@ -1278,6 +1279,224 @@ static void test_nn_trunk_and_infer(void) {
           "nn_reject_npu_error_atomic");
 }
 
+typedef struct {
+    uint16_t status;
+    float inputs[4];
+} hil_test_feat_ctx;
+
+static uint16_t hil_test_feature_cb(const void *feature_ctx,
+                                    const mc_v0_state *state,
+                                    float *inputs_out, size_t input_count) {
+    (void)state;
+    const hil_test_feat_ctx *ctx = (const hil_test_feat_ctx *)feature_ctx;
+    if (ctx == NULL || input_count != 4u) {
+        return MC_V0_STATUS_FAULT;
+    }
+    if (ctx->status != MC_V0_STATUS_OK) {
+        return ctx->status;
+    }
+    for (size_t i = 0u; i < 4u; ++i) {
+        inputs_out[i] = ctx->inputs[i];
+    }
+    return MC_V0_STATUS_OK;
+}
+
+typedef struct {
+    uint32_t *now_us;
+    uint32_t step_us;
+} hil_test_clock_ctx;
+
+static uint32_t hil_test_clock_cb(const void *clock_ctx) {
+    const hil_test_clock_ctx *ctx = (const hil_test_clock_ctx *)clock_ctx;
+    uint32_t cur = *(ctx->now_us);
+    *(ctx->now_us) += ctx->step_us;
+    return cur;
+}
+
+typedef struct {
+    uint8_t last_frame[MC_V0_MAX_FRAME_SIZE];
+    size_t last_len;
+    uint32_t tx_count;
+} hil_test_tx_ctx;
+
+static mc_v0_result hil_test_tx_cb(void *tx_ctx, const uint8_t *frame,
+                                   size_t frame_len) {
+    hil_test_tx_ctx *ctx = (hil_test_tx_ctx *)tx_ctx;
+    if (ctx == NULL || frame == NULL || frame_len > sizeof(ctx->last_frame)) {
+        return MC_V0_ERROR_LENGTH;
+    }
+    memcpy(ctx->last_frame, frame, frame_len);
+    ctx->last_len = frame_len;
+    ++ctx->tx_count;
+    return MC_HIL_OK;
+}
+
+static void test_hil_runner(void) {
+    /* Minimal 3-question catalogue-1 student (Linear 4->2 ReLU -> 3 heads, 100 B wire). */
+    static const int8_t w0[8] = {
+        INT8_C(2), INT8_C(0), INT8_C(0), INT8_C(0),
+        INT8_C(0), INT8_C(2), INT8_C(0), INT8_C(0),
+    };
+    static const int32_t b0[2] = {INT32_C(0), INT32_C(0)};
+    static const float m0[2] = {1.0f, 1.0f};
+    static const float h0_w[2] = {1.0f, 0.0f};
+    static const float h0_b[1] = {0.0f};
+    static const float h1_w[8] = {0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    static const float h1_b[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    static const float h2_w[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    static const float h2_b[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+    static const mc_nn_layer_desc layers[1] = {
+        {
+            .op = MC_NN_OP_LINEAR,
+            .activation = MC_NN_ACT_RELU,
+            .in_c = 4u, .in_h = 1u, .in_w = 1u,
+            .out_c = 2u, .out_h = 1u, .out_w = 1u,
+            .k_h = 0u, .k_w = 0u, .stride_h = 0u, .stride_w = 0u,
+            .pad_h = 0u, .pad_w = 0u, .groups = 0u,
+            .in_zero_point = INT8_C(0), .out_zero_point = (int8_t)(-128),
+            .in_scale = 0.5f, .out_scale = 0.25f,
+            .weights = w0, .weight_count = 8u,
+            .biases = b0, .bias_count = 2u,
+            .out_multipliers = m0, .multiplier_count = 2u,
+        },
+    };
+    static const mc_nn_head_desc heads[3] = {
+        {1u, MC_V0_TYPE_NOUL, 2u, 0u, h0_w, 2u, h0_b, 1u},
+        {2u, MC_V0_TYPE_CHOICE, 4u, 0u, h1_w, 8u, h1_b, 4u},
+        {3u, MC_V0_TYPE_SCORE, 4u, 0u, h2_w, 8u, h2_b, 4u},
+    };
+    static const mc_nn_model_desc model = {
+        .abi_version = MC_NN_ABI_VERSION,
+        .model_version = 1u,
+        .catalogue_version = MC_V0_RULES_CATALOGUE_VERSION,
+        .input_count = 4u,
+        .grid_count = 4u,
+        .aux_count = 0u,
+        .feature_count = 2u,
+        .layer_count = 1u,
+        .spatial_layer_count = 0u,
+        .head_count = 3u,
+        .input_zero_point = INT8_C(0),
+        .aux_zero_point = INT8_C(0),
+        .feature_zero_point = (int8_t)(-128),
+        ._pad = 0u,
+        .input_scale = 0.5f,
+        .aux_scale = 0.0f,
+        .feature_scale = 0.25f,
+        .input_mean = NULL,
+        .input_inv_std = NULL,
+        .layers = layers,
+        .heads = heads,
+        .required_arena_bytes = 8u,
+    };
+
+    int8_t arena[8] = {0};
+    float features[2] = {0.0f, 0.0f};
+    float in_buf[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    hil_test_feat_ctx feat_ctx = {MC_V0_STATUS_OK, {2.0f, 0.0f, 0.0f, 0.0f}};
+    uint32_t clock_us = 1000u;
+    hil_test_clock_ctx clk_ctx = {&clock_us, 350u};
+    hil_test_tx_ctx tx_ctx;
+    memset(&tx_ctx, 0, sizeof(tx_ctx));
+
+    mc_hil_config cfg = {
+        .model = &model,
+        .trunk_fn = NULL,
+        .trunk_ctx = NULL,
+        .feature_fn = hil_test_feature_cb,
+        .feature_ctx = &feat_ctx,
+        .clock_fn = hil_test_clock_cb,
+        .clock_ctx = &clk_ctx,
+        .tx_fn = hil_test_tx_cb,
+        .tx_ctx = &tx_ctx,
+        .workspace = {arena, sizeof(arena), features, 2u},
+        .input_buf = in_buf,
+        .input_cap = 4u,
+    };
+
+    mc_hil_runner runner;
+    memset(&runner, 0, sizeof(runner));
+    check(mc_hil_feed(&runner, k_state_missing_health, 1u) == MC_V0_ERROR_ARGUMENT,
+          "hil_reject_uninit_feed");
+    check(mc_hil_init(&runner, &cfg) == MC_HIL_OK, "hil_init_ok");
+
+    /* Feed leading garbage + 92-byte State frame in 7-byte UART chunks. */
+    uint8_t wire_rx[96];
+    wire_rx[0] = 0xAAu;
+    wire_rx[1] = 0x55u;
+    wire_rx[2] = 0x00u;
+    wire_rx[3] = 0xFFu;
+    memcpy(wire_rx + 4u, k_state_missing_health, sizeof(k_state_missing_health));
+    for (size_t off = 0u; off < sizeof(wire_rx); off += 7u) {
+        size_t chunk = (sizeof(wire_rx) - off < 7u) ? (sizeof(wire_rx) - off) : 7u;
+        check(mc_hil_feed(&runner, wire_rx + off, chunk) == MC_HIL_OK, "hil_feed_chunk");
+    }
+    check(tx_ctx.tx_count == 1u && tx_ctx.last_len == 100u && runner.frames_ok == 1u,
+          "hil_emits_100b_student_decision");
+
+    mc_v0_decision decoded = {0};
+    check(mc_v0_decode_decision(tx_ctx.last_frame, tx_ctx.last_len, &decoded) ==
+                  MC_V0_DECODE_OK &&
+              decoded.status == MC_V0_STATUS_OK &&
+              decoded.catalogue_version == MC_V0_RULES_CATALOGUE_VERSION &&
+              decoded.model_version == 1u && decoded.sequence == 42u &&
+              decoded.timestamp_us == 50000u && decoded.latency_us == 350u &&
+              decoded.answers[0].selected == 1u && decoded.answers[1].selected == 1u &&
+              decoded.answers[2].selected == 3u,
+          "hil_decode_student_decision_exact");
+
+    /* Echoed Decision frame on RX must be ignored without emitting a reply. */
+    check(mc_hil_feed(&runner, tx_ctx.last_frame, tx_ctx.last_len) == MC_HIL_OK &&
+              tx_ctx.tx_count == 1u,
+          "hil_ignores_echoed_decision");
+
+    /* Feature callback stale reject -> 36-byte REJECT_STALE_INPUT frame. */
+    feat_ctx.status = MC_V0_STATUS_REJECT_STALE_INPUT;
+    check(mc_hil_feed(&runner, k_state_missing_health, sizeof(k_state_missing_health)) ==
+                  MC_HIL_OK &&
+              tx_ctx.tx_count == 2u && tx_ctx.last_len == 36u &&
+              runner.frames_rejected == 1u,
+          "hil_emits_36b_stale_reject");
+    check(mc_v0_decode_decision(tx_ctx.last_frame, tx_ctx.last_len, &decoded) ==
+                  MC_V0_DECODE_OK &&
+              decoded.status == MC_V0_STATUS_REJECT_STALE_INPUT &&
+              decoded.model_version == 1u && decoded.answer_mask == 0u,
+          "hil_decode_stale_reject");
+
+    /* NaN input from feature callback -> fail-closed 36-byte FAULT frame. */
+    feat_ctx.status = MC_V0_STATUS_OK;
+    feat_ctx.inputs[0] = NAN;
+    check(mc_hil_feed(&runner, k_state_missing_health, sizeof(k_state_missing_health)) ==
+                  MC_HIL_OK &&
+              tx_ctx.tx_count == 3u && tx_ctx.last_len == 36u &&
+              runner.frames_rejected == 2u,
+          "hil_emits_36b_fault_on_nan");
+    check(mc_v0_decode_decision(tx_ctx.last_frame, tx_ctx.last_len, &decoded) ==
+                  MC_V0_DECODE_OK &&
+              decoded.status == MC_V0_STATUS_FAULT && decoded.answer_mask == 0u,
+          "hil_decode_nan_fault");
+
+    /* NPU swap-in hook through HIL runner without CPU arena. */
+    uint32_t npu_calls = 0u;
+    mock_npu_ctx npu = {{-3.5f, 0.0f}, MC_NN_OK, &npu_calls};
+    feat_ctx.inputs[0] = 1.0f;
+    mc_hil_config npu_cfg = cfg;
+    npu_cfg.trunk_fn = mock_npu_trunk;
+    npu_cfg.trunk_ctx = &npu;
+    npu_cfg.workspace.arena = NULL;
+    npu_cfg.workspace.arena_bytes = 0u;
+    mc_hil_runner npu_runner;
+    check(mc_hil_init(&npu_runner, &npu_cfg) == MC_HIL_OK &&
+              mc_hil_feed(&npu_runner, k_state_missing_health,
+                          sizeof(k_state_missing_health)) == MC_HIL_OK &&
+              npu_calls == 1u && tx_ctx.last_len == 100u &&
+              mc_v0_decode_decision(tx_ctx.last_frame, tx_ctx.last_len, &decoded) ==
+                  MC_V0_DECODE_OK &&
+              decoded.answers[0].selected == 0u,
+          "hil_npu_hook_swap");
+}
+
 int main(void) {
     qemu_puts("[QEMU-M55] Starting Cortex-M55 hard-float reference suite...\n");
     test_codec_and_golden();
@@ -1289,6 +1508,7 @@ int main(void) {
     test_host_action_wire_consumer();
     test_rules_flank_memory();
     test_nn_trunk_and_infer();
+    test_hil_runner();
     if (g_failures == 0) {
         qemu_puts("[QEMU-M55] ALL CHECKS PASSED\n");
         return 0;

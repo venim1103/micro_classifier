@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§493 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§494 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -43,17 +43,20 @@ priority reset** (`6fe8843`, §14 technical spec `eb35e3a`), **Slice 1**
 **Slice 3** (`78546cf`, `firmware/micro_classifier_nn.{h,c}`: Cortex-M55 `.text`
 `5,096 B` / `384 B` max stack at `-O2`, `4,552 B` / `392 B` at `-Os`, `0`
 dynamic stack; full `main` CI `#48899258955` 5/5 PASS), **Slice 4a**
-(`e7badf3`, `catalogue_version == 1` permits `model_version >= 1` for trained
-3-question students; full `main` CI `#48904491669` 5/5 PASS), and **Slice 4b
-completion** (`train/rover_demo.py` + `sim/student_benchmark.py`: `< 16 KiB`
-INT8 rover student compiled against unmodified C11 firmware with `0`-LSB INT8,
-wire, and action parity in closed-loop benchmark; `#48905243946` PASS, `1,315`
-fast tests). Historical checkpoints §§1-473 are indexed through the
-[REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
+(`e7badf3`, `catalogue_version == 1` permits `model_version >= 1`; `#48904491669`
+5/5 PASS), **Slice 4b** (`a01c8e3`, `train/rover_demo.py` +
+`sim/student_benchmark.py`: `< 16 KiB` INT8 rover student with `0`-LSB C11
+closed-loop parity; `#48907934825` 5/5 PASS), and **Slice 4c completion**
+(`firmware/micro_classifier_hil.{h,c}`: Cortex-M55 `.text` `800 B` / `312 B` max
+stack at `-O2`, `736 B` / `304 B` at `-Os`, `0` dynamic stack; QEMU `mps3-an547`
+`-O2`/`-Os` PASS; `interface/hil_bridge.py` + `tests/test_hil_bridge.py`;
+`#48908955332` 4/4 PASS, `1,320` fast tests). Historical checkpoints §§1-473 are
+indexed through the [REVIEW.md][review] Reading Map; do not append historical
+checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
-1. **Build the generic STM32 Cortex-M55 micro-classifier harness (4 slices):**
+1. **Generic STM32 Cortex-M55 micro-classifier harness (4/4 slices DONE):**
    - **Slice 1 (`train/`) — DONE (§489):** Config-driven, MCU-friendly PyTorch
      student family (`MLP` / `Conv2D` / `Conv2D+MLP` static trunks outputting
      `<= 256` features into typed `noul`/`choice`/`score` heads matching
@@ -80,10 +83,11 @@ fast tests). Historical checkpoints §§1-473 are indexed through the
      `<= 2 KiB` arena), and benchmark a 3-question rover student through
      unmodified C11 firmware against the frozen `a3c7e56` rules baseline
      (`tests/test_rover_student_demo.py`).
-   - **Slice 4c (STM32N6570-DK HIL Scaffold) — NEXT:** Zero-HAL firmware framed
-     packet runner (`micro_classifier_hil.{h,c}`) + `pyserial` host UART/USB
-     bridge (`interface/hil_bridge.py`) with in-process C11 loopback, build
-     audit, and QEMU verification.
+   - **Slice 4c (STM32N6570-DK HIL Scaffold) — DONE (§494):** Zero-HAL firmware
+     framed packet runner (`micro_classifier_hil.{h,c}`) + `pyserial` host
+     UART/USB bridge (`interface/hil_bridge.py`) with in-process C11 loopback,
+     48-object Cortex-M55 build audit, and QEMU `mps3-an547` verification
+     (`tests/test_hil_bridge.py`).
 2. **Freeze non-blocking detours & keep external gates explicit:**
    - Freeze further rover-rules tuning, SC18-v0, and standalone synthetic
      arithmetic/certificate audits unless they block a named harness/target
@@ -96,8 +100,8 @@ fast tests). Historical checkpoints §§1-473 are indexed through the
      `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,
      `T-Decision-1`) for training-data provenance and Jev non-contamination
      before any download or labeling use.
-3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,315 tests),
-   GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (42 objects),
+3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,320 tests),
+   GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (48 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on
    `main`/PRs. `lab.yml` provides opt-in `workflow_dispatch` tasks

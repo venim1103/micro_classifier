@@ -31,7 +31,7 @@ from interface.protocol import (
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = tuple(
     ROOT / "firmware" / f"micro_classifier_{name}.c"
-    for name in ("codec", "history", "math", "heads", "assembly", "rules", "nn")
+    for name in ("codec", "history", "math", "heads", "assembly", "rules", "nn", "hil")
 )
 HEADERS = tuple(
     ROOT / "firmware/include" / f"micro_classifier_{name}.h"
@@ -44,6 +44,7 @@ HEADERS = tuple(
         "assembly",
         "rules",
         "nn",
+        "hil",
     )
 )
 
@@ -285,6 +286,54 @@ CNNTrunkFn = ctypes.CFUNCTYPE(
     ctypes.c_size_t,
 )
 
+CHilFeatureFn = ctypes.CFUNCTYPE(
+    ctypes.c_uint16,
+    ctypes.c_void_p,
+    ctypes.POINTER(CState),
+    ctypes.POINTER(ctypes.c_float),
+    ctypes.c_size_t,
+)
+
+CHilClockUsFn = ctypes.CFUNCTYPE(ctypes.c_uint32, ctypes.c_void_p)
+
+CHilTxFn = ctypes.CFUNCTYPE(
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_uint8),
+    ctypes.c_size_t,
+)
+
+
+class CHilConfig(ctypes.Structure):
+    _fields_ = [
+        ("model", ctypes.POINTER(CNNModelDesc)),
+        ("trunk_fn", CNNTrunkFn),
+        ("trunk_ctx", ctypes.c_void_p),
+        ("feature_fn", CHilFeatureFn),
+        ("feature_ctx", ctypes.c_void_p),
+        ("clock_fn", CHilClockUsFn),
+        ("clock_ctx", ctypes.c_void_p),
+        ("tx_fn", CHilTxFn),
+        ("tx_ctx", ctypes.c_void_p),
+        ("workspace", CNNWorkspace),
+        ("input_buf", ctypes.POINTER(ctypes.c_float)),
+        ("input_cap", ctypes.c_size_t),
+    ]
+
+
+class CHilRunner(ctypes.Structure):
+    _fields_ = [
+        ("config", CHilConfig),
+        ("stream", CStream),
+        ("frames_processed", ctypes.c_uint32),
+        ("frames_ok", ctypes.c_uint32),
+        ("frames_rejected", ctypes.c_uint32),
+        ("tx_errors", ctypes.c_uint32),
+        ("last_tx_result", ctypes.c_int),
+        ("initialized", ctypes.c_uint8),
+    ]
+
+
 CPacketHandler = ctypes.CFUNCTYPE(None, ctypes.POINTER(CPacket), ctypes.c_void_p)
 
 
@@ -504,6 +553,19 @@ def bind_native(path):
                 ctypes.c_size_t,
             ],
         ),
+        "mc_hil_init": (
+            ctypes.c_int,
+            [ctypes.POINTER(CHilRunner), ctypes.POINTER(CHilConfig)],
+        ),
+        "mc_hil_step_state": (
+            ctypes.c_int,
+            [ctypes.POINTER(CHilRunner), ctypes.POINTER(CState)],
+        ),
+        "mc_hil_feed": (
+            ctypes.c_int,
+            [ctypes.POINTER(CHilRunner), byte_pointer, ctypes.c_size_t],
+        ),
+        "mc_hil_flush": (ctypes.c_int, [ctypes.POINTER(CHilRunner)]),
     }
     for name, (return_type, arguments) in signatures.items():
         function = getattr(codec, name)

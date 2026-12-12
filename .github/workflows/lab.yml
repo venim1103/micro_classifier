@@ -357,6 +357,7 @@ jobs:
               firmware/micro_classifier_assembly.c \
               firmware/micro_classifier_rules.c \
               firmware/micro_classifier_nn.c \
+              firmware/micro_classifier_hil.c \
               firmware/qemu/startup_m55.c \
               firmware/qemu/test_m55_runner.c \
               -lm -lc -lnosys \

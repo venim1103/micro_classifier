@@ -1888,6 +1888,78 @@ Implemented **Slice 4b** of the generic STM32 Cortex-M55 classifier harness
   compilation, or physical STM32N6570-DK board measurement exists yet. All
   qualification and command-admission flags remain `false`.
 
+## 494. Slice 4c Implemented: Zero-HAL Firmware HIL Runner & Host UART/USB Bridge (`firmware/micro_classifier_hil.{h,c}`, `interface/hil_bridge.py`) (2026-12-12)
+
+Full `main` CI (`#48907934825` on `a01c8e3`, Slice 4b) passed all 5 jobs.
+Implemented **Slice 4c** — completing all 4 planned slices of the generic STM32
+Cortex-M55 micro-classifier harness (`DESIGN.md` §12) — across `firmware/`,
+`interface/`, `firmware/qemu/test_m55_runner.c`, `.github/workflows/{ci,lab}.yml`,
+and `tests/test_hil_bridge.py`:
+
+- **Zero-HAL framed firmware HIL runner (`firmware/include/micro_classifier_hil.h`,
+  `firmware/micro_classifier_hil.c`):**
+  - Strict ISO C11 (`-std=c11 -Wall -Wextra -Werror -pedantic -Wshadow`), zero
+    HAL, zero heap, zero mutable global state, `#error` on `__FAST_MATH__` /
+    `__FINITE_MATH_ONLY__`, and IEEE-754 binary32/binary64 `_Static_assert`s.
+  - `mc_hil_init()`, `mc_hil_step_state()`, `mc_hil_feed()`, and
+    `mc_hil_flush()` bridge `mc_v0_stream_feed()` → caller `mc_hil_feature_fn`
+    → `mc_nn_infer()` (supporting `mc_nn_trunk_fn` NPU swap-in without CPU
+    arena) → `mc_v0_encode_decision()` → caller `mc_hil_tx_fn`.
+  - Validates v0 wire-catalogue alignment (`catalogue_version=1` 3-head or
+    `catalogue_version=0` 4-head) at init, ignores echoed `Decision` packets on
+    RX, measures optional microsecond `latency_us`, and fails closed to clean
+    36-byte rejection/`FAULT` frames on stale/OOD/NaN inputs or inference errors.
+- **Host UART/USB bridge & C11 loopback (`interface/hil_bridge.py`,
+  `interface/native_verify.py`):**
+  - Registered `micro_classifier_hil.{h,c}` in `interface/native_verify.py`
+    (`SOURCES`/`HEADERS` + `CHil*` ctypes structs/bindings), expanding
+    `interface/build_audit.py` from 42 to 48 host + Cortex-M55 objects.
+  - Added `SerialHilTransport` (`pyserial` UART/USB transport for physical
+    STM32N6570-DK targets), `LoopbackC11HilTransport` (in-process zero-HAL C11
+    runner with configurable UART chunking/noise injection and NPU hook),
+    fail-closed `HilSession` (sequence/timestamp/CRC matching + `step_host_action()`
+    braking fallback on timeout or corruption), and CLI probe (`python -m
+    interface.hil_bridge`).
+- **QEMU & host verification (`#48908955332` on `mcp-ci-test` @ `1bf39e3`, 4/4
+  active jobs PASS):**
+  - `Lint, C/Arm & Fast Core Tests`: Ruff & `git diff --check` clean; **1,320
+    passed, 1 expected QDQ xfail** in `447.22 s` (5 new tests in
+    `tests/test_hil_bridge.py` covering noisy/fragmented 7 B C11 loopback,
+    exact `<= 1e-6` quantized parity, stale/NaN fail-closed 36 B frames, NPU
+    hook swap-in, closed-loop `clear` rover episode over HIL bridge, mocked
+    `pyserial` timeout/CRC failure, and `-ffast-math`/`-ffinite-math-only`
+    rejection).
+  - `C Static Analysis & Cortex-M55 Build Audit`: GCC `-fanalyzer`, Clang C11,
+    48 objects (`-O0`/`-O2`/`-Os`), zero unbounded dynamic stack.
+    - `firmware/micro_classifier_hil.c` at **`-O2`**: `.text = 800 B`,
+      `.rodata = 8 B`, max stack `312 B` (`mc_hil_step_state.part.0`),
+      `mc_hil_init = 32 B`, `mc_hil_feed = 16 B`, `mc_hil_step_state = 16 B`,
+      `on_hil_packet = 16 B`, `mc_hil_flush = 8 B`, dynamic stack `none`.
+    - `firmware/micro_classifier_hil.c` at **`-Os`**: `.text = 736 B`,
+      `.rodata = 8 B`, max stack `304 B` (`mc_hil_step_state.part.0`),
+      `mc_hil_init = 24 B`, `mc_hil_feed = 16 B`, `mc_hil_step_state = 16 B`,
+      `mc_hil_flush = 8 B`, `on_hil_packet = 0 B`, dynamic stack `none`.
+    - All other 7 `firmware/*.c` objects unchanged (`micro_classifier_nn.c`
+      remains `5,096 B` / `384 B` at `-O2`, `4,552 B` / `392 B` at `-Os`;
+      `micro_classifier_rules.c` remains `10,740 B` / `736 B` at `-O2`,
+      `9,660 B` / `728 B` at `-Os`).
+  - `Cortex-M55 Linked Execution (QEMU mps3-an547)`:
+    - Added `test_hil_runner()` verifying noisy 7 B chunked UART RX, 100 B
+      student `Decision` decode with `latency_us`, echoed-decision ignore, 36 B
+      stale/NaN fail-closed frames, and NPU hook swap-in.
+    - `-O2` ELF: `48,816 B` text / `296 B` data / `16,408 B` bss — `ALL CHECKS PASSED`.
+    - `-Os` ELF: `46,000 B` text / `296 B` data / `16,408 B` bss — `ALL CHECKS PASSED`.
+- **Failed temporary run retained (`mcp-ci-test`):**
+  - `#48908378116` (`1817ff5`): C static analysis, 48-object Cortex-M55 build
+    audit, and QEMU `mps3-an547` (`-O2`/`-Os`) all passed; `Lint, C/Arm & Fast
+    Core Tests` failed on one Ruff `I001` import-wrap error in
+    `tests/test_hil_bridge.py`. Fixed in `1bf39e3` (`#48908955332`, 4/4 PASS).
+- **Evidence limits:** Host C11 loopback, mocked `pyserial`, and QEMU
+  Cortex-M55 `mps3-an547` verification only — physical STM32N6570-DK UART/USB
+  HIL timing and ST Edge AI Core 4.0.1 (`/opt/st-tools`) Neural-ART NPU
+  compilation remain blocked on user hardware/licence readiness. All
+  qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

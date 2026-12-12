@@ -69,19 +69,19 @@ teacher inference do not establish on-device capability.
 | [Rover simulator][rover] | Seeded CPU dynamics, synthetic 8x8 point-ray ToF, noise/dropout/delay, masked history and wire export. | A VL53L8CX emulator, physical error bounds or representative task quality. |
 | [Diagnostic rules][rules] | Observation-based heuristic and simulated wire/control loop, with retained failure and ambiguity cases. | Qualified clearance, calibrated confidence or safe closed-loop performance. |
 | [Coverage and navigation studies][diagnostics] | Conditional synthetic C1 experiments and an [ideal-geometry reference][navigation]. Unknown evidence abstains. | Qualified input sources, physical coverage or a complete admitted baseline; identical-input counterexamples remain. |
-| [Protocol][protocol] and [C references][firmware] | Python/C codecs, CRC and stream recovery; C state history, decision math and artificial heads, with host checks and Cortex-M55 object builds. | Linked firmware, production model, complete runtime, full stack/RAM fit or board execution. |
-| [Review and evaluation tooling][teacher-tools] | Blank observation-only review packets, fake-teacher cache tests, synthetic metrics and declared split-overlap checks. | Reviewed task labels, accepted dataset/families, locked task splits or trained models. |
+| [Protocol][protocol] and [C references][firmware] | Python/C codecs, CRC, stream recovery and 100-byte catalogue-1 student frames (`model_version >= 1`); C state history, decision math, artificial heads, zero-HAL INT8 trunk executor (`micro_classifier_nn.{h,c}`), framed HIL runner (`micro_classifier_hil.{h,c}`), `pyserial`/loopback bridge ([`hil_bridge.py`][hil-bridge]) and QEMU `mps3-an547` checks (`-O2`/`-Os`). | Physical STM32N6570-DK UART/USB execution, measured board timing/stack under full load, or production firmware integration. |
+| [Review and evaluation tooling][teacher-tools] | Blank observation-only review packets, fake-teacher cache tests, synthetic metrics and declared split-overlap checks. | Reviewed task labels, accepted dataset/families, locked task splits or qualified models. |
 | [Teacher tools][teacher-tools] | Pinned Decision 3.0 and Vela loaders, numerical/resource validators and exact prompt drafts. | Live-labeling or task-quality clearance. Cached assets need restoration/verification; full-history prompt budgets remain unresolved. |
-| [Export preparation][export-tools] | Untrained ONNX/INT8 QDQ probes and dry-run-by-default ST orchestration. | A qualified transformer QDQ probe, actual ST mapping, deployment timing/memory or board measurements. |
-| Student and Neural-ART runtime | Planned only, after justified questions, reviewed data and deployment gates. | A trained student, distilled robot capability or on-module NPU inference. |
+| [Export preparation][export-tools] | Config-driven student training (`train/`), dual INT8 C11 weight bundle + static opset-13 QDQ ONNX exporter (`export/harness_export.py`), M1a probes and dry-run ST compile planning (`export/st_compile.py`). | Actual ST Edge AI Core 4.0.1 compilation (`stedgeai` / `ll_aton`), NPU epoch/cycle measurements or qualified transformer QDQ probes. |
+| Student, rover demo and HIL bring-up | Demo Task #1 oracle training + `< 16 KiB` INT8 export (`train/rover_demo.py`), closed-loop C11 benchmark vs. frozen rules (`sim/student_benchmark.py`, `lab.yml` `student-benchmark` task) and §15 STM32N6570-DK bring-up quickstart ([§15][hil-quickstart]). | On-module Neural-ART NPU inference, physical STM32N6570-DK board validation, task/safety qualification or any `true` qualification/admission flag. |
 
-The active next deliverable is the minimal generic STM32 Cortex-M55
-training-to-firmware classifier harness (config-driven student training, dual
-INT8 C11 + ONNX QDQ export, zero-HAL C11 trunk execution verified on Cortex-M55
-QEMU, and end-to-end demonstration on the rover pilot alongside the frozen
-deterministic baseline). Licensed ST tools and STM32N6570-DK board readiness
-remain parallel user-side prerequisites for Neural-ART NPU compilation and
-hardware-in-the-loop measurements. See [the milestones][milestones].
+Slices 1–4 of the generic STM32 Cortex-M55 classifier harness and [§15][hil-quickstart]
+bring-up guidance are implemented on `main` (verified on host C11, Cortex-M55
+QEMU `mps3-an547`, and synthetic Cloud Lab runs). User-supplied ST Edge AI
+Core 4.0.1 (`/opt/st-tools`) and physical STM32N6570-DK board readiness remain
+external gates for Neural-ART NPU compilation and on-silicon HIL measurements;
+all qualification and command-admission flags remain `false`. See [the
+milestones][milestones] and [§15][hil-quickstart].
 
 ## Development
 
@@ -124,6 +124,7 @@ or label source; see [the design's licensing boundaries][design] and the
 [provenance review][review] before teacher or dataset work.
 
 [protocol]: interface/protocol.py
+[hil-bridge]: interface/hil_bridge.py
 [rover]: sim/rover.py
 [rules]: sim/rules.py
 [diagnostics]: sim/diagnostics.py
@@ -132,6 +133,7 @@ or label source; see [the design's licensing boundaries][design] and the
 [teacher-tools]: teacher/
 [export-tools]: export/
 [milestones]: docs/design/12-implementation-milestones.md#12-implementation-milestones
+[hil-quickstart]: docs/design/15-stm32n6570-dk-hil-quickstart.md
 [design]: DESIGN.md
 [review]: REVIEW.md
 [container-guide]: .devcontainer/README.md

@@ -11,6 +11,7 @@ on:
         options:
           - rules-scorecard
           - rules-stress-matrix
+          - student-benchmark
           - m1a-export-probes
           - c-build-audit
           - qemu-m55
@@ -21,10 +22,15 @@ on:
         type: string
         default: "20261020"
       seeds:
-        description: "Comma-separated seeds (used by rules-stress-matrix)"
+        description: "Comma-separated seeds (used by rules-stress-matrix and student-benchmark)"
         required: false
         type: string
         default: "20261020,20261021"
+      epochs:
+        description: "Training epochs (used by student-benchmark)"
+        required: false
+        type: string
+        default: "40"
       register_motion:
         description: "Enable RuleSettings(register_motion=True) for rules-scorecard"
         required: false
@@ -172,6 +178,63 @@ jobs:
           path: |
             /tmp/lab-stress/report.json
             /tmp/lab-stress/summary.md
+          retention-days: 7
+
+  student-benchmark:
+    name: Demo Task #1 Student vs Frozen Rules Benchmark
+    if: inputs.task == 'student-benchmark'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: ".devcontainer/requirements.lock"
+
+      - name: Install hash-locked CPU Python dependencies
+        run: |
+          python -m pip install --require-hashes \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            -r .devcontainer/requirements.lock
+
+      - name: Train, export, and benchmark Demo Task #1 INT8 student across all 12 stress profiles
+        env:
+          LAB_SEEDS: ${{ inputs.seeds }}
+          LAB_EPOCHS: ${{ inputs.epochs }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/lab-student
+          python -m train.rover_demo \
+            --output /tmp/lab-student \
+            --epochs "${LAB_EPOCHS}" \
+            --seed 20261212 | tee /tmp/lab-student/train.log
+          python -m sim.student_benchmark \
+            --weights-dir /tmp/lab-student/export \
+            --model-name rover_demo_v1 \
+            --profiles all \
+            --seeds "${LAB_SEEDS}" \
+            --output /tmp/lab-student/benchmark.json | tee /tmp/lab-student/summary.md
+          {
+            cat /tmp/lab-student/summary.md
+            echo ""
+            echo "#### Training Summary"
+            echo ""
+            echo '```text'
+            cat /tmp/lab-student/train.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: student-benchmark-report
+          path: |
+            /tmp/lab-student/summary.md
+            /tmp/lab-student/benchmark.json
+            /tmp/lab-student/rover_demo_summary.json
+            /tmp/lab-student/export/rover_demo_v1_manifest.json
           retention-days: 7
 
   m1a-export-probes:

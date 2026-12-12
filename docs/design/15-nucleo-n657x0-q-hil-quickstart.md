@@ -10,10 +10,10 @@
 
 | Item | Requirement |
 | --- | --- |
-| **Board** | **NUCLEO-N657X0-Q** (`MB1940`, `STM32N657X0H3Q` VFBGA264: Cortex-M55 + Neural-ART NPU + 4.2 MB contiguous SRAM, internal SMPS). STM32N6 has **no internal user flash**; the board carries 512-Mbit Octo-SPI NOR flash on `XSPI2` and **no external PSRAM** (enforcing internal-SRAM-only inference in hardware; [§3](03-verified-hardware-and-compiler-constraints.md)). |
-| **Boot & Flash Mode (UM3417)** | Development/debugger SRAM mode: `BOOT0 = 0` (`JP1`), `BOOT1 = 1` (`JP2`). Standalone cold boot from `XSPI2` external NOR flash: `BOOT0 = 0`, `BOOT1 = 0` with a signed FSBL + LRUN/app image (`STM32_SigningTool_CLI`) programmed via STM32CubeProgrammer using the `NUCLEO-N657X0-Q` external loader (`MX25UM51245G` on `XSPI2`). Verify exact jumper positions in ST **UM3417** before powering the board. |
-| **Power & Clocks** | Power via STLINK-V3EC USB-C (`CN10`, `5V_STLK` jumper) or user USB-C (`CN8`) / external supply per UM3417. Budget latency at nominal clocks (**600 MHz CPU / 800 MHz NPU**, `VDDCORE ~0.8 V`); treat 800 MHz / 1 GHz overdrive (`VDDCORE ~0.89 V`) as a separate measurement and verify Nucleo SMPS/overdrive power configuration in UM3417 (do not copy STM32N6570-DK external-SMPS GPIO pins). Keep NPU and NPU SRAMs clocked in `WFE` if using asynchronous NPU mode. |
-| **Host HIL Link** | Embedded **STLINK-V3EC** (`CN10` USB-C) provides a built-in Virtual COM Port (e.g. `/dev/ttyACM0` on Linux) mapped to the target USART per UM3417, plus SWD debug. User USB-C (`CN8`) is also available for USBX CDC-ACM if higher bandwidth is needed later. |
+| **Board** | **NUCLEO-N657X0-Q** (`MB1940`, `STM32N657X0H3Q` VFBGA264: Cortex-M55 + Neural-ART NPU + 4.2 MB contiguous SRAM, internal SMPS). STM32N6 has **no internal user flash** (`0x08000000` is secure BootROM — never attempt to erase it); the board carries 512-Mbit Octo-SPI NOR flash (`MX25UM51245G`) on `XSPI2` mapped at `0x70000000` and **no external PSRAM** (enforcing internal-SRAM-only inference in hardware; [§3](03-verified-hardware-and-compiler-constraints.md)). |
+| **Boot & Flash Mode (UM3417 Rev 4)** | **`DEV_BOOT`** (SWD SRAM debug & external flash programming): `JP1` (`BOOT0`) = **`[1-2]` (`0`)**, `JP2` (`BOOT1`) = **`[2-3]` (`1`)**. **`FLASH_BOOT`** (standalone cold boot from `XSPI2` NOR flash): `JP1` (`BOOT0`) = **`[1-2]` (`0`)**, `JP2` (`BOOT1`) = **`[1-2]` (`0`)**. External CubeProgrammer loader: **`MX25UM51245G_STM32N6570-NUCLEO.stldr`**. Template flash map (`STM32CubeN6/Projects/NUCLEO-N657X0-Q/Templates/Template_FSBL_LRUN`): signed FSBL at **`0x70000000`**, signed Appli at **`0x70100000`** (`EXTMEM_HEADER_OFFSET = 0x400`). |
+| **Power & Clocks** | Power via STLINK-V3EC USB-C (`CN10`, `CN9` power jumper in **`[1-2]` `5V_STLK`**; ST recommends USB-C to USB-C to avoid power-delivery brownouts) or user USB-C (`CN8`, `CN9` `[3-4]`) per UM3417. Budget latency at nominal clocks (**600 MHz CPU / 800 MHz NPU**, `VDDCORE ~0.8 V`); treat 800 MHz / 1 GHz overdrive (`VDDCORE ~0.89 V`) as a separate measurement and verify Nucleo internal-SMPS overdrive configuration in UM3417 (do not copy STM32N6570-DK external-SMPS GPIO pins). Keep NPU and NPU SRAMs clocked in `WFE` if using asynchronous NPU mode. |
+| **Host HIL Link** | Embedded **STLINK-V3EC** (`CN10` USB-C; upgrade ST-LINK firmware in STM32CubeProgrammer v2.18+ before first attach) provides SWD debug plus a built-in Virtual COM Port (e.g. `/dev/ttyACM0` on Linux) wired directly to **`USART1`** on **`PE5` (TX, AF7) / `PE6` (RX, AF7)** per UM3417 Rev 4. User USB-C (`CN8`) is also available for USBX CDC-ACM if higher bandwidth is needed later. |
 | **Sensors / Expansion** | No built-in ToF sensor, camera module, or LCD on `NUCLEO-N657X0-Q`. Start HIL bring-up with host-driven frames over VCP; attach a physical `VL53L8CX` expansion shield (e.g. `X-NUCLEO-53L8A1`) via the **ST Zio / ARDUINO Uno V3** or **ST morpho** headers (3.3 V logic) when ready for on-module ToF capture. |
 | **ST Toolchain (NPU path)** | Pinned ST Edge AI Core 4.0.1 + matching `LL_ATON`/STAI runtime placed under `.devcontainer/tools` (mounted at `/opt/st-tools`). Never mix generated code and `ll_aton` libraries across versions. Never use a DK `.mpool` referencing absent external PSRAM (`0x90000000`). |
 | **Compiler flags** | ISO C11, hard-float Cortex-M55 (`-mcpu=cortex-m55 -mthumb -mfloat-abi=hard -mfpu=auto -std=c11 -O2` or `-Os`). **Do not pass `-ffast-math` or `-ffinite-math-only`** — `micro_classifier_{codec,math,heads,nn,hil}.c` enforce `#error` guards. |
@@ -51,11 +51,15 @@ project (zero HAL, zero heap, zero dynamic stack):
 
 ---
 
-### 15.3 Step 2 — Wire STLINK-V3EC VCP UART RX/TX into `micro_classifier_hil.h`
+### 15.3 Step 2 — Wire `USART1` (`PE5`/`PE6`) VCP RX/TX into `micro_classifier_hil.h`
 
-All memory (`arena`, `features`, `inputs`, `mc_hil_runner`) is **caller-owned
-static RAM** with zero `malloc`. Start on **Cortex-M55 CPU** (`trunk_fn = NULL`,
-`trunk_ctx = NULL`) over the Nucleo's STLINK-V3EC Virtual COM Port first to
+Start from `STM32CubeN6/Projects/NUCLEO-N657X0-Q/Templates/Template_FSBL_LRUN`
+(Secure Domain only, nominal 600 MHz CPU / 800 MHz NPU) and configure
+**`USART1` on `PE5` (TX, AF7) / `PE6` (RX, AF7)** at `115200 8N1` (no flow
+control) feeding a static RX ring buffer. All memory (`arena`, `features`,
+`inputs`, `mc_hil_runner`) is **caller-owned static RAM** with zero `malloc`.
+Start on **Cortex-M55 CPU** (`trunk_fn = NULL`, `trunk_ctx = NULL`) in
+`DEV_BOOT` (`JP1 = [1-2]`, `JP2 = [2-3]`) loaded into internal SRAM first to
 validate UART framing and `0`-LSB parity before enabling the NPU.
 
 ```c
@@ -235,3 +239,59 @@ static mc_v0_result board_npu_trunk(const void *trunk_ctx,
      `/tmp/rover_demo_bundle/export/rover_demo_v1_golden.json` (`quant_features`
      and `wire_frame_hex`) on the physical `NUCLEO-N657X0-Q` before claiming
      numerical parity.
+
+---
+
+### 15.6 Step 5 — Sign FSBL + Appli & Flash `XSPI2` NOR for Standalone Cold Boot
+
+Debugger-loaded SRAM execution (`DEV_BOOT`) is development-only; standalone
+cold boot on `NUCLEO-N657X0-Q` requires signed images in `XSPI2` external NOR
+flash (`MX25UM51245G`).
+
+1. **Header offset in `Template_FSBL_LRUN`:** Verify
+   `#define EXTMEM_HEADER_OFFSET 0x400` in `stm32_boot_lrun.{h,c}` so the FSBL
+   skips the 1 KiB signed header when copying `Appli` from `0x70100000` into
+   internal SRAM.
+2. **Sign `FSBL.bin` and `Appli.bin`** with `STM32_SigningTool_CLI` (`-nk`
+   uses a development dummy key, not production secure boot; use `-hv 2.3 -align`
+   for Cut 2.0 / silicon rev B, or `-hv 2.1` only on early Cut 1.1 / rev Z
+   engineering silicon):
+
+   ```sh
+   STM32_SigningTool_CLI -bin FSBL.bin -nk -of 0x80000000 -t fsbl \
+     -o FSBL-trusted.bin -hv 2.3 -align -dump FSBL-trusted.bin
+
+   STM32_SigningTool_CLI -bin Appli.bin -nk -of 0x80000000 -t fsbl \
+     -o Appli-trusted.bin -hv 2.3 -align -dump Appli-trusted.bin
+   ```
+
+3. **Program `XSPI2` NOR flash in `DEV_BOOT`** (`JP1 = [1-2]`, `JP2 = [2-3]`,
+   no GDB session attached) using `MX25UM51245G_STM32N6570-NUCLEO.stldr`:
+
+   ```sh
+   EXTLDR="/path/to/STM32CubeProgrammer/bin/ExternalLoader/MX25UM51245G_STM32N6570-NUCLEO.stldr"
+
+   STM32_Programmer_CLI -c port=SWD mode=HOTPLUG ap=1 -el "${EXTLDR}" \
+     -w FSBL-trusted.bin 0x70000000 -v
+
+   STM32_Programmer_CLI -c port=SWD mode=HOTPLUG ap=1 -el "${EXTLDR}" \
+     -w Appli-trusted.bin 0x70100000 -v
+   ```
+
+4. **Cold-boot verification (`FLASH_BOOT`):** Disconnect STM32CubeProgrammer,
+   unplug USB-C `CN10`, move **`JP2` (`BOOT1`) to `[1-2]` (`0`)** while keeping
+   **`JP1` (`BOOT0`) at `[1-2]` (`0`)**, reconnect `CN10` (true power cycle, no
+   debugger attached), press RESET, and re-run Step 4
+   (`python -m interface.hil_bridge --port /dev/ttyACM0 --baud 115200 --frames 10 --timeout 0.1`).
+
+---
+
+### 15.7 Common `MB1940` Bring-Up Pitfalls
+
+| Symptom | Root Cause | Resolution |
+| --- | --- | --- |
+| `Error in initializing ST-LINK device` / `No STM32 target found` | `JP2` (`BOOT1`) left in `[1-2]` (`FLASH_BOOT`) or outdated STLINK-V3EC firmware | Set `JP1 = [1-2]`, `JP2 = [2-3]` (`DEV_BOOT`), press RESET, upgrade ST-LINK firmware in CubeProgrammer v2.18+ |
+| CubeProgrammer fails on `0x08000000` | STM32N6 has no internal user flash (`0x08000000` is secure BootROM) | Use `MX25UM51245G_STM32N6570-NUCLEO.stldr` and write `0x70000000` / `0x70100000` |
+| Runs via SWD SRAM debug, hangs on standalone Flash boot | Signed with wrong header version (`-hv 2.1` vs `-hv 2.3 -align`) or `EXTMEM_HEADER_OFFSET == 0x0` | Match `-hv` to silicon revision (`-hv 2.3 -align` on Cut 2.0 / rev B) and confirm `EXTMEM_HEADER_OFFSET == 0x400` |
+| HardFault/BusFault when enabling NPU | Reused a DK `.mpool` targeting absent PSRAM (`0x90000000`) or missing AXISRAM/NPU clock & RIF/RISAF init | Compile with `--st-neural-art profile-internal-memories-only--default` and remove any `0x90000000` / `XSPI1` RAM references |
+| Compile `#error "fast math is unsupported"` | Compiler flags enabled `-ffast-math` or `-ffinite-math-only` | Remove both flags from `micro_classifier_*.c` |

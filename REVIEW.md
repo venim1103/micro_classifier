@@ -2135,6 +2135,57 @@ harness portability outside the rover simulator:
   remains intentionally pinned to provisional rover v0 catalogues `0`/`1`).
   All qualification and command-admission flags remain `false`.
 
+## 499. Closed-Loop CLI `--checkpoint` Per-Tick Parity Verification (`4e330c5`, Cloud Lab `#48980245630`, Main CI `#48980198578`) (2026-12-12)
+
+Closed the CLI parity-scope gap noted in §§495–497 by adding optional
+`--checkpoint` and `--calibration-inputs` flags to `sim/student_benchmark.py`,
+batching per-episode `run_quantized_reference()` verification across all
+non-rejected closed-loop ticks, wiring both flags into
+`.github/workflows/lab.yml` `student-benchmark`, and adding CLI parity and
+negative-guard tests in `tests/test_rover_student_demo.py` (committed at
+**`4e330c5`**):
+
+- **Implementation (`sim/student_benchmark.py`, `.github/workflows/lab.yml`, `tests/test_rover_student_demo.py`):**
+  - Added `load_quantized_reference()` (loading folded `checkpoint.pt` +
+    `calibration_inputs.npy`), fail-closed CLI exit code `1` on any INT8/wire/action
+    mismatch or `parity_checked_ticks == 0`, `parity_checked` /
+    `parity_checked_ticks` JSON telemetry, `parity=verified (...)` Markdown
+    headers, and `Parity Ticks` / `INT8 Diff` / `Wire Diff` columns in the
+    Cloud Lab ablation summary table.
+- **Cloud Lab Run `#48980245630` (`main` @ `4e330c5`, `feature_mode=history_flank`, `dagger_rounds=1`, `seeds=20261020,20261021`, `epochs=40`):**
+  - Exported `rover_demo_v1`: **`269` inputs**, **`9,416 B` INT8 weights**,
+    **`1,536 B` arena**, `val_acc = 0.990`, `test_acc = 0.987`.
+  - Closed-loop C11 benchmark (`96` episodes across all 12 stress profiles):
+    **`95/96` student** (`1` collision on `combined_moderate`
+    `obstacle:20261020`, `0` timeouts, `11/12` profiles `8/8`) vs.
+    **`94/96` frozen `a3c7e56` rules** (`0` collisions, `2` timeouts).
+  - **Active per-tick parity across all 96 episodes:**
+    - **`parity_checked_ticks = 14,573`**
+    - **`int8_diff = 0`** (`0`-LSB bit-exact INT8 trunk parity vs. Python)
+    - **`wire_diff = 0`** (**`max_prob_err = 0.00e+00`**)
+    - **`action_diff = 0`**
+  - Artifact uploaded: `student-benchmark-report` (`10,300 B`, artifact ID
+    `16618648668`).
+- **CI Verification & retained failed temporary run:**
+  - Failed `mcp-ci-test` `#48977403013` (`654ff79`): Ruff `I001` import-wrap
+    error in `sim/student_benchmark.py`; fixed in `912dcab`.
+  - Passed `mcp-ci-test` `#48978111485` (`912dcab`): Ruff & `git diff --check`
+    clean; **1,328 passed, 1 expected QDQ xfail** in `405.95 s`
+    (`origin/mcp-ci-test` deleted).
+  - Full `main` CI **`#48980198578`** (`4e330c5`) completed **5/5 SUCCESS**
+    (**6,845 passed, 1 expected QDQ xfail** total):
+    - `Lint, C/Arm & Fast Core Tests`: **1,328 passed, 1 xfailed** (`437.13 s`).
+    - `Synthetic Diagnostics & Audit Tests`: **5,517 passed** (`178.53 s`).
+    - `C Static Analysis & Cortex-M55 Build Audit`: **PASS** (GCC `-fanalyzer`,
+      Clang C11, 48-object `-O0/-O2/-Os` audit, `0` dynamic stack).
+    - `Cortex-M55 Linked Execution (QEMU mps3-an547)`: `-O2` (`48,816 B` text)
+      and `-Os` (`46,000 B` text) ELFs both **`ALL CHECKS PASSED`**.
+- **Evidence limits:** Synthetic closed-loop simulator benchmark and host/QEMU
+  C11 verification only; physical STM32N6570-DK HIL timing and ST Edge AI Core
+  4.0.1 (`/opt/st-tools`) NPU compilation remain blocked on user hardware and
+  licence readiness. All qualification and command-admission flags remain
+  `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

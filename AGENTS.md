@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§498 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§499 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -61,13 +61,17 @@ PASS: `4,920 B` weights, `1,536 B` arena, `0.988` val / `0.982` test acc,
 5/5 PASS, Cloud Lab `#48962800401` `dagger_rounds=1`: `9,416 B` INT8 weights,
 `1,536 B` arena, `0.990` val / `0.987` test acc, **`95/96` student (`1`
 collision, `0` timeouts, `11/12` profiles `8/8`) vs `94/96` rules (`0`
-collisions, `2` timeouts)**), and **Demo Task #2 non-rover portability**
+collisions, `2` timeouts)**), **Demo Task #2 non-rover portability**
 (`d8c8a38`, `train/motor_health_demo.py` + `tests/test_motor_health_demo.py`,
 zero edits to `firmware/`/`export/`/`train/` core: 16D telemetry -> 4 heads at
 `catalogue_version=2`, `3,156 B` INT8 weights, `64 B` arena, `0`-LSB C11 parity
-+ NPU swap-in hook; `main` CI `#48973810482` 5/5 PASS, `6,845` tests).
-Historical checkpoints §§1-473 are indexed through the [REVIEW.md][review]
-Reading Map; do not append historical checkpoint logs here.
++ NPU swap-in hook; `main` CI `#48973810482` 5/5 PASS, `6,845` tests), and
+**CLI `--checkpoint` per-tick parity** (`4e330c5`, `main` CI `#48980198578` 5/5
+PASS, Cloud Lab `#48980245630` `history_flank` `dagger_rounds=1`: **`95/96`**,
+**`14,573` checked ticks**, `int8_diff=0`, `wire_diff=0`,
+`max_prob_err=0.00e+00`, `action_diff=0`). Historical checkpoints §§1-473 are
+indexed through the [REVIEW.md][review] Reading Map; do not append historical
+checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 

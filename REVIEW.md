@@ -1832,6 +1832,62 @@ across Python, C11 firmware, exporter, and Cortex-M55 QEMU checks:
   ST Edge AI Core 4.0.1 compilation, or STM32N6570-DK board measurement exists
   yet. All qualification and command-admission flags remain `false`.
 
+## 493. Slice 4b Implemented: Demo Task #1 Rover Student Training & Closed-Loop C11 Benchmark (`train/rover_demo.py`, `sim/student_benchmark.py`) (2026-12-12)
+
+Full `main` CI (`#48904491669` on `e7badf3`, Slice 4a) passed all 5 jobs.
+Implemented **Slice 4b** of the generic STM32 Cortex-M55 classifier harness
+(`DESIGN.md` §12) with zero edits to `firmware/` or frozen `sim/rules.py`:
+
+- **Demo Task #1 training & dual export (`train/rover_demo.py`):**
+  - `rover_task_spec()`: declarative `(2, 8, 8)` ToF range/validity grid + `4`
+    auxiliary ego features (`132` float32 inputs) mapped to the 3 active
+    `catalogue_version == 1` heads (`path_blocked`, `clear_sector`,
+    `speed_tier`).
+  - `rover_student_spec()`: compact `< 16 KiB` INT8 `Conv2D+MLP` trunk
+    (`Conv2D(12, 3x3)` → depthwise `Conv2D(12, 3x3, s=2)` → `Conv2D(12, 1x1)`
+    → `AvgPool2D(4, 1)` preserving 4 horizontal ToF sectors + `4` aux →
+    `Linear(32)`), fitting well under the `32 KiB` weight cap and `<= 2,048 B`
+    ping-pong arena.
+  - `observation_to_features()` and fail-closed `pre_inference_reject_status()`
+    (emitting `REJECT_STALE_INPUT` / `REJECT_OUT_OF_DOMAIN` prior to neural
+    execution).
+  - Deterministic multi-profile/multi-seed `collect_rover_oracle_dataset()`
+    using `sim/rules.py:decide()` (with `RuleMemory`, no LLM teacher),
+    episode-grouped `make_split_manifest()`, `train_student()` with validation
+    temperature calibration, and `export_student_bundle()` emitting C11 weights
+    (`rover_demo_v1_weights.{h,c}`), static opset-13 QDQ ONNX trunk
+    (`[1, 132] -> [1, 32]`), and 100-byte CRC32 catalogue-1 wire goldens.
+- **Side-by-side C11 closed-loop benchmark (`sim/student_benchmark.py`):**
+  - `compile_student_library()` compiles exported `<model>_weights.c` under
+    `-std=c11 -Wall -Wextra -Werror -pedantic -Wshadow` against **unmodified**
+    `firmware/micro_classifier_{codec,history,math,heads,assembly,rules,nn}.c`.
+  - `c_student_decide_frame()` and `run_student_episode()` drive the closed-loop
+    simulator through `mc_nn_infer()` → 100-byte `catalogue_version=1,
+    model_version=1` wire frame → `mc_v0_rules_host_action()`, verifying per-tick
+    `0`-LSB INT8 trunk parity, `<= 1e-6` probability parity, and `<= 1e-12`
+    host-action parity against the Python quantized reference.
+  - `benchmark_student_vs_rules()` runs identical profiles/scenes/seeds against
+    the frozen `a3c7e56` C11 rules baseline with Markdown comparison reporting.
+- **Verification (`#48905243946` on `mcp-ci-test` @ `20001a6`):**
+  - `Detect Scope` & `Lint, C/Arm & Fast Core Tests`: **PASS** (`ruff check .`
+    and `git diff --check` clean; **1,315 passed, 1 expected QDQ xfail** in
+    `375.36 s`).
+  - `tests/test_rover_student_demo.py` verified feature packing, stale/OOD
+    rejection guards, 36-episode oracle training (`val` mean acc `>= 0.78`,
+    `test` mean acc `>= 0.75`, `path_blocked` test acc `>= 0.80`), `< 16 KiB`
+    INT8 weight budget (`<= 2,048 B` arena), static opset-13 QDQ ONNX and
+    100-byte wire goldens, and held-out seed `20261020` closed-loop C11
+    benchmark across 12 episodes (`baseline`, `noise_elevated`,
+    `dropout_elevated` × 4 scenes): `0` INT8 trunk mismatches, `0` wire
+    mismatches, `0` host-action mismatches, frozen rules `12/12` (`0`
+    collisions), student `baseline/clear` PASS and `>= 6/12` episodes succeeded
+    *(pytest `-q` captured passing stdout; exact per-profile breakdown is
+    available via `python -m sim.student_benchmark` or `pytest -s`)*.
+- **Evidence limits:** Synthetic simulator oracle rollouts and host C11
+  execution only — no UART/USB HIL bridge (Slice 4c), ST Edge AI Core 4.0.1
+  compilation, or physical STM32N6570-DK board measurement exists yet. All
+  qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

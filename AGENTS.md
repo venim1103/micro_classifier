@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§492 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§493 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -42,10 +42,13 @@ priority reset** (`6fe8843`, §14 technical spec `eb35e3a`), **Slice 1**
 (`b52e935`, `train/`), **Slice 2** (`1cef39a`, `export/harness_export.py`),
 **Slice 3** (`78546cf`, `firmware/micro_classifier_nn.{h,c}`: Cortex-M55 `.text`
 `5,096 B` / `384 B` max stack at `-O2`, `4,552 B` / `392 B` at `-Os`, `0`
-dynamic stack; full `main` CI `#48899258955` 5/5 PASS), and **Slice 4a
-completion** (`catalogue_version == 1` now permits `model_version >= 1` for
-trained 3-question students on 100-byte frames; `#48902229155` 4/4 PASS,
-`1,313` fast tests). Historical checkpoints §§1-473 are indexed through the
+dynamic stack; full `main` CI `#48899258955` 5/5 PASS), **Slice 4a**
+(`e7badf3`, `catalogue_version == 1` permits `model_version >= 1` for trained
+3-question students; full `main` CI `#48904491669` 5/5 PASS), and **Slice 4b
+completion** (`train/rover_demo.py` + `sim/student_benchmark.py`: `< 16 KiB`
+INT8 rover student compiled against unmodified C11 firmware with `0`-LSB INT8,
+wire, and action parity in closed-loop benchmark; `#48905243946` PASS, `1,315`
+fast tests). Historical checkpoints §§1-473 are indexed through the
 [REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
@@ -72,10 +75,15 @@ trained 3-question students on 100-byte frames; `#48902229155` 4/4 PASS,
      supports `model_version == 0` (rules) and `model_version >= 1` (trained
      3-question students) symmetrically across `interface/protocol.py`,
      `firmware/micro_classifier_codec.c`, `export/harness_export.py`, and QEMU.
-   - **Slice 4b & 4c (Demo Task #1 & HIL) — NEXT:** Train, export, and benchmark
-     a compact (`< 32 KiB` INT8) rover classifier through the generic harness
-     against the frozen `a3c7e56` rules baseline with zero core runtime changes,
-     plus a minimal UART/USB HIL runner scaffold for STM32N6570-DK.
+   - **Slice 4b (Demo Task #1) — DONE (§493):** `train/rover_demo.py` and
+     `sim/student_benchmark.py` train, dual-export (`< 16 KiB` INT8 weights,
+     `<= 2 KiB` arena), and benchmark a 3-question rover student through
+     unmodified C11 firmware against the frozen `a3c7e56` rules baseline
+     (`tests/test_rover_student_demo.py`).
+   - **Slice 4c (STM32N6570-DK HIL Scaffold) — NEXT:** Zero-HAL firmware framed
+     packet runner (`micro_classifier_hil.{h,c}`) + `pyserial` host UART/USB
+     bridge (`interface/hil_bridge.py`) with in-process C11 loopback, build
+     audit, and QEMU verification.
 2. **Freeze non-blocking detours & keep external gates explicit:**
    - Freeze further rover-rules tuning, SC18-v0, and standalone synthetic
      arithmetic/certificate audits unless they block a named harness/target
@@ -88,7 +96,7 @@ trained 3-question students on 100-byte frames; `#48902229155` 4/4 PASS,
      `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,
      `T-Decision-1`) for training-data provenance and Jev non-contamination
      before any download or labeling use.
-3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,313 tests),
+3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,315 tests),
    GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (42 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on

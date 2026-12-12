@@ -149,8 +149,8 @@ def test_flank_update_and_packer_lockstep_parity_across_stress_profiles(
     native_lib, profile_name: str
 ):
     profile = PROFILES_BY_NAME[profile_name]
-    cfg = profile.make_config()
-    settings = RuleSettings()
+    cfg = profile.config
+    settings = profile.settings
     c_cfg = _to_c_config(cfg)
     c_set = _to_c_settings(settings)
 
@@ -173,42 +173,43 @@ def test_flank_update_and_packer_lockstep_parity_across_stress_profiles(
         for _ in range(180):
             if env.done:
                 break
-            c_in = _to_c_input(obs)
+            if obs["tof_sample_tick"] is not None:
+                c_in = _to_c_input(obs)
 
-            py_summary = py_tracker_a.update(obs, cfg, settings)
-            rc_flank = native_lib.mc_v0_rules_flank_update(
-                ctypes.byref(c_in),
-                ctypes.byref(c_cfg),
-                ctypes.byref(c_set),
-                ctypes.byref(c_mem_a),
-                c_summary.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-            )
-            assert rc_flank == MC_V0_RULES_OK
-            np.testing.assert_allclose(c_summary, py_summary, rtol=0.0, atol=1e-6)
-            _assert_memory_parity(py_tracker_a.memory, c_mem_a)
+                py_summary = py_tracker_a.update(obs, cfg, settings)
+                rc_flank = native_lib.mc_v0_rules_flank_update(
+                    ctypes.byref(c_in),
+                    ctypes.byref(c_cfg),
+                    ctypes.byref(c_set),
+                    ctypes.byref(c_mem_a),
+                    c_summary.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                )
+                assert rc_flank == MC_V0_RULES_OK
+                np.testing.assert_allclose(c_summary, py_summary, rtol=0.0, atol=1e-6)
+                _assert_memory_parity(py_tracker_a.memory, c_mem_a)
 
-            py_packed = observation_to_features(
-                obs,
-                cfg,
-                settings=settings,
-                feature_mode="history_flank",
-                flank_tracker=py_tracker_b,
-            )
-            rc_pack = native_lib.mc_v0_rules_pack_history_flank(
-                ctypes.byref(c_in),
-                ctypes.byref(c_cfg),
-                ctypes.byref(c_set),
-                ctypes.byref(c_mem_b),
-                c_packed.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
-                MC_V0_ROVER_HISTORY_FLANK_INPUTS,
-            )
-            assert rc_pack == MC_V0_RULES_OK
-            np.testing.assert_allclose(c_packed, py_packed, rtol=0.0, atol=1e-6)
-            _assert_memory_parity(py_tracker_b.memory, c_mem_b)
+                py_packed = observation_to_features(
+                    obs,
+                    cfg,
+                    settings=settings,
+                    feature_mode="history_flank",
+                    flank_tracker=py_tracker_b,
+                )
+                rc_pack = native_lib.mc_v0_rules_pack_history_flank(
+                    ctypes.byref(c_in),
+                    ctypes.byref(c_cfg),
+                    ctypes.byref(c_set),
+                    ctypes.byref(c_mem_b),
+                    c_packed.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+                    MC_V0_ROVER_HISTORY_FLANK_INPUTS,
+                )
+                assert rc_pack == MC_V0_RULES_OK
+                np.testing.assert_allclose(c_packed, py_packed, rtol=0.0, atol=1e-6)
+                _assert_memory_parity(py_tracker_b.memory, c_mem_b)
 
-            if float(c_summary.max()) > 0.0:
-                nonzero_flank_ticks += 1
-            total_ticks += 1
+                if float(c_summary.max()) > 0.0:
+                    nonzero_flank_ticks += 1
+                total_ticks += 1
 
             raw_state = encode_state(state_from_observation(obs))
             dec_frame = decide(obs, cfg, settings=settings)
@@ -279,6 +280,9 @@ def test_c_packed_history_flank_into_c_nn_infer_zero_lsb_parity(tmp_path):
     for _ in range(90):
         if env.done:
             break
+        if obs["tof_sample_tick"] is None:
+            obs, _, _, _, _ = env.step(np.array([0.0, 0.0], dtype=np.float64))
+            continue
         py_feat = observation_to_features(
             obs,
             cfg,

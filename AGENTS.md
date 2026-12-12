@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§501 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§502 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -65,15 +65,20 @@ collisions, `2` timeouts)**), **Demo Task #2 non-rover portability**
 (`d8c8a38`, `train/motor_health_demo.py` + `tests/test_motor_health_demo.py`,
 zero edits to `firmware/`/`export/`/`train/` core: 16D telemetry -> 4 heads at
 `catalogue_version=2`, `3,156 B` INT8 weights, `64 B` arena, `0`-LSB C11 parity
-+ NPU swap-in hook; `main` CI `#48973810482` 5/5 PASS, `6,845` tests), and
++ NPU swap-in hook; `main` CI `#48973810482` 5/5 PASS, `6,845` tests),
 **CLI `--checkpoint` per-tick parity** (`4e330c5`, `main` CI `#48980198578` 5/5
 PASS, Cloud Lab `#48980245630` `history_flank` `dagger_rounds=1`: **`95/96`**,
 **`14,573` checked ticks**, `int8_diff=0`, `wire_diff=0`,
 `max_prob_err=0.00e+00`, `action_diff=0`), **`NUCLEO-N657X0-Q` (`MB1940`)
-board pivot** (`4a2a6c4`, `main` CI `#48987701641` 5/5 PASS; §500), and
-**pure `history` + DAgger comparison** (Cloud Lab `#48988094330`: `8,968 B`
-weights, `85/96` with `11` collisions, `14,118` checked ticks, `0` mismatches;
-§501). Historical checkpoints §§1-473 are indexed through the
+board pivot** (`4a2a6c4`, `main` CI `#48987701641` 5/5 PASS; `3f10489` §15
+UM3417 Rev 4 details, `#48990831415` 5/5 PASS; §500), **pure `history` + DAgger
+comparison** (Cloud Lab `#48988094330`: `8,968 B` weights, `85/96` with `11`
+collisions, `14,118` checked ticks, `0` mismatches; §501), and **zero-HAL C11
+`RoverFlankTracker` + 269-float `history_flank` packer** (`c6feed3`, PR `#1`
+Codex `0` findings; `mc_v0_rules_flank_update` `760 B` / `592 B` stack &
+`mc_v0_rules_pack_history_flank` `712 B` / `80 B` stack at `-Os`, `0` dynamic
+stack; QEMU `mps3-an547` `-O2`/`-Os` PASS; `main` CI `#49015260819` 5/5 PASS,
+`6,853` tests; §502). Historical checkpoints §§1-473 are indexed through the
 [REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
@@ -123,7 +128,7 @@ weights, `85/96` with `11` collisions, `14,118` checked ticks, `0` mismatches;
      `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,
      `T-Decision-1`) for training-data provenance and Jev non-contamination
      before any download or labeling use.
-3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,328 tests),
+3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,336 tests),
    GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (48 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on

@@ -2281,6 +2281,71 @@ without a C flank tracker:
   physical `NUCLEO-N657X0-Q` execution or ST Edge AI Core 4.0.1 run exists yet.
   All qualification and command-admission flags remain `false`.
 
+## 502. Zero-HAL C11 `RoverFlankTracker` & 269-Float `history_flank` Packer (`c6feed3`, PR `#1`, Main CI `#49015260819`) (2026-12-12)
+
+Following the §501 finding that `history_flank` (`95/96`, `1` collision) beats
+pure `history` (`85/96`, `11` collisions) by `10` episodes, and after updating
+§15 with verified UM3417 Rev 4 `NUCLEO-N657X0-Q` details (`3f10489`, `main` CI
+`#48990831415` 5/5 PASS), implemented **Option A** — a minimal zero-HAL C11
+port of `RoverFlankTracker` plus a standalone 269-float feature packer — so
+`NUCLEO-N657X0-Q` can run the `95/96` `history_flank` student standalone with
+zero heap, zero dynamic stack, and zero edits to the frozen `a3c7e56` rules
+decision logic (squash-merged via **PR `#1`** at **`c6feed3`**):
+
+- **Firmware C11 & Bindings (`firmware/include/micro_classifier_rules.h`, `firmware/micro_classifier_rules.c`, `interface/native_verify.py`):**
+  - Added `MC_V0_FLANK_BINS` (`8`), `MC_V0_ROVER_HISTORY_FLANK_INPUTS` (`269`),
+    `mc_v0_rules_flank_update()`, and `mc_v0_rules_pack_history_flank()`,
+    reusing caller-owned 32-point `mc_v0_rules_memory` (`656 B` static RAM) and
+    existing geometry/odometry helpers (`build_ray_lut`,
+    `init_blindspot_history`, `memory_prepare`, `memory_ingest`, `cell_to_xy`,
+    `transform_2d`) with fail-closed argument/capacity/non-finite guards that
+    never mutate `memory` or `inputs_out` on error.
+  - Bound both functions in `interface/native_verify.py` (`bind_native()`).
+- **Parity & Cortex-M55 Verification (`tests/test_flank_c_parity.py`, `firmware/qemu/test_m55_runner.c`):**
+  - Added `tests/test_flank_c_parity.py` (`+8` tests): lockstep Python-vs-C11
+    parity (`<= 1e-6` summary/feature error, `<= 1e-9` memory coordinate parity)
+    across 6 stress profiles (`baseline`, `dropout_heavy`, `latency_extreme`,
+    `odom_pos_error`, `odom_delayed`, `combined_harsh`), end-to-end C-packed
+    269-float vector fed into compiled `mc_nn_infer()` verifying `0`-LSB INT8
+    trunk and `<= 1e-6` head probability parity against Python, and
+    boundary/fail-closed guards (`NULL`, short `input_cap`, `has_tof_sample_tick
+    == 0`, `py == 0.0`, `|bearing| > 160°`, `px < -0.40`, `NAN` ego, invalid
+    `ego_sample_tick`).
+  - Added `test_rules_flank_tracker_and_packer()` to
+    `firmware/qemu/test_m55_runner.c` covering tick-0 pre-ingest zeroing,
+    right-front (`[4]`) -> right-mid (`[5]`) + hull (`[7]`) rotation tracking,
+    269-float packing, and negative guards.
+- **PR `#1` Review, Retained Failed Temporary Runs, & Main CI `#49015260819` (`c6feed3`):**
+  - Automated **Codex Code Review** (`chatgpt-codex-connector[bot]`, PR `#1` on
+    `5260059`) completed with **`0` findings** (`has_any_findings: false`).
+  - Retained failed `mcp-ci-test` runs (test-only defects in
+    `tests/test_flank_c_parity.py`, fixed before merge):
+    - `#48991737417` (`af3ea1f`): `7 failed, 1,329 passed` (`profile.make_config`
+      attribute typo and warmup ticks with `tof_sample_tick is None`).
+    - `#48994302410` (`9706742`): `6 failed, 1,330 passed` (`decide()` requires
+      keyword-only `config=` and `encode_decision()` for `host_action()`).
+  - Passed `mcp-ci-test` `#48996480032` (`5260059`): Ruff & `git diff --check`
+    clean; **1,336 passed, 1 expected QDQ xfail** (`338.41 s`), C audit and QEMU
+    PASS (`origin/mcp-ci-test` deleted after squash merge).
+  - Full `main` CI **`#49015260819`** (`c6feed3`) completed **5/5 SUCCESS**
+    (**6,853 passed, 1 expected QDQ xfail** total):
+    - `Lint, C/Arm & Fast Core Tests`: **1,336 passed, 1 xfailed** (`339.02 s`).
+    - `Synthetic Diagnostics & Audit Tests`: **5,517 passed** (`246.24 s`).
+    - `C Static Analysis & Cortex-M55 Build Audit`: GCC `-fanalyzer`, Clang
+      `-Werror`, 48-object `-O0/-O2/-Os` audit clean, `0` dynamic stack;
+      `firmware/micro_classifier_rules.c` (`-Os`): `.text = 11,476 B`,
+      `mc_v0_rules_flank_update` `760 B` / `592 B` static stack,
+      `mc_v0_rules_pack_history_flank` `712 B` / `80 B` static stack,
+      `flank_accumulate` `352 B` / `56 B` static stack.
+    - `Cortex-M55 Linked Execution (QEMU mps3-an547)`: `-O2` (`52,616 B` text /
+      `296 B` data / `21,240 B` bss) and `-Os` (`49,424 B` text / `296 B` data /
+      `21,240 B` bss) ELFs both **`ALL CHECKS PASSED`**.
+- **Evidence limits:** Host C11 and QEMU `mps3-an547` verification on synthetic
+  rover observations only; physical `NUCLEO-N657X0-Q` (`MB1940`) board bring-up,
+  physical `VL53L8CX` capture, and ST Edge AI Core 4.0.1 (`/opt/st-tools`) NPU
+  compilation remain blocked on user hardware and licence readiness. All
+  qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

@@ -19,7 +19,7 @@ from interface.native_verify import (
     CRulesSettings,
     build_native,
 )
-from interface.protocol import encode_state
+from interface.protocol import encode_decision, encode_state
 from sim.rover import Config, RoverEnv, make_scenario, state_from_observation
 from sim.rules import RuleSettings, decide, host_action
 from sim.rules_stress import PROFILES_BY_NAME, SCENES
@@ -212,7 +212,7 @@ def test_flank_update_and_packer_lockstep_parity_across_stress_profiles(
                 total_ticks += 1
 
             raw_state = encode_state(state_from_observation(obs))
-            dec_frame = decide(obs, cfg, settings=settings)
+            dec_frame = encode_decision(decide(obs, config=cfg, settings=settings))
             action = host_action(raw_state, dec_frame, config=cfg, settings=settings)
             obs, _, _, _, _ = env.step(action)
 

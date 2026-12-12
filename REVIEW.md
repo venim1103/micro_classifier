@@ -1991,6 +1991,62 @@ Added the opt-in `student-benchmark` `workflow_dispatch` task to
   and `wire_diff` are not cross-checked against Python reference in CLI mode,
   unlike `tests/test_rover_student_demo.py`).
 
+## 496. Demo Task #1 4-Mode Feature Ablation & Train-Only DAgger (`f16ceab`, Cloud Lab `#48948259165`) (2026-12-12)
+
+Implemented `FEATURE_MODES` (`stateless`, `history`, `flank`, `history_flank`),
+pure sensor-geometry `RoverFlankTracker`, and optional train-only
+`dagger_rounds` across `train/rover_demo.py`, `sim/student_benchmark.py`,
+`tests/test_rover_student_demo.py`, and `.github/workflows/lab.yml` (`f16ceab`,
+zero changes to `firmware/` or `export/`), and executed the 4-mode Cloud Lab
+ablation (**`#48948259165`** on `main` @ `f16ceab`, `dagger_rounds=0`,
+`seeds=20261020,20261021`, `epochs=40`, `seed=20261212`):
+
+- **4-Mode Cloud Lab Ablation (`#48948259165`, 96 episodes per mode, frozen `a3c7e56` rules `94/96`, `0` collisions):**
+
+  | Feature Mode | Inputs | INT8 Weights (B) | Arena (B) | Val Acc | Test Acc | Student OK | Student Coll | Student T/O | Rules OK | Action Diff |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | `stateless` | 132 | 4,920 | 1,536 | 0.988 | 0.983 | **64/96** | 32 | 0 | 94/96 | 0 |
+  | `history` | 261 | 8,968 | 1,536 | 0.991 | 0.985 | **79/96** | 17 | 0 | 94/96 | 0 |
+  | `flank` | 141 | 8,176 | 1,536 | 0.991 | 0.984 | **56/96** | 40 | 0 | 94/96 | 0 |
+  | `history_flank` | 269 | 9,416 | 1,536 | 0.991 | 0.983 | **81/96** | 15 | 0 | 94/96 | 0 |
+
+- **Key measurements:**
+  - All 4 modes remain well within the `< 32 KiB` INT8 weight budget
+    (`4,920–9,416 B`) with an identical `1,536 B` activation arena and `0`
+    host-action mismatches (`action_diff = 0`) across all `96` episodes.
+  - `history` (`79/96`, `17` collisions) cut collisions nearly in half versus
+    `stateless` (`64/96`, `32` collisions) with no extra runtime tracker state
+    beyond the observation history buffer.
+  - `history_flank` (`81/96`, `15` collisions) achieved **`56/56` (`0`
+    collisions)** across 7 of 12 profiles (`baseline`, `noise_elevated`,
+    `noise_extreme` beating frozen rules `7/8`, `latency_elevated`,
+    `odom_pos_error`, `odom_heading_error`, `odom_delayed`), with all `15`
+    remaining collisions concentrated in heavy/combined stress profiles
+    (`dropout_heavy`: 4, `latency_extreme`: 4, `combined_harsh`: 3,
+    `dropout_elevated`: 2, `combined_moderate`: 2).
+  - Artifact uploaded: `student-benchmark-report` (`38,689 B`, artifact ID
+    `16606191064`).
+- **Verification & retained failed temporary run:**
+  - Failed `mcp-ci-test` `#48946194515` (`4648c36`): failed Ruff lint on 2
+    `PLR1730` findings in `train/rover_demo.py` (`max(...)` simplification);
+    fixed in `610b7e0`.
+  - Passed `mcp-ci-test` `#48946509782` (`610b7e0`): Ruff & `git diff --check`
+    clean; **1,325 passed, 1 expected QDQ xfail** in `291.97 s` (5 new tests
+    covering all 4 modes and `history_flank` + `dagger_rounds=1` C11 `0`-LSB
+    INT8/wire/action parity).
+  - Full `main` CI `#48948098250` on `f16ceab` passed all 5 jobs (`origin/mcp-ci-test`
+    deleted).
+- **Evidence limits & analysis notes:** Synthetic closed-loop simulator
+  benchmark only; all qualification and command-admission flags remain `false`.
+  `[Hypothesis]` `flank` alone (`56/96`) regressed due to sparse auxiliary
+  flank bins plus extra linear capacity amplifying off-trajectory covariate
+  shift without temporal ToF channels; remaining `15` `history_flank`
+  collisions occur under out-of-training stress regimes (`dropout_heavy`,
+  `latency_extreme`, `combined_*`) and `dagger_rounds=0`. As in §495,
+  `sim.student_benchmark` CLI runs with `qmodel=None` (`0`-LSB INT8 & wire
+  parity for `history_flank` are actively verified in
+  `tests/test_rover_student_demo.py`).
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

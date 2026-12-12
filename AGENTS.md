@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§495 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§496 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -51,11 +51,15 @@ closed-loop parity; `#48907934825` 5/5 PASS), **Slice 4c completion**
 `312 B` max stack at `-O2`, `736 B` / `304 B` at `-Os`, `0` dynamic stack; QEMU
 `mps3-an547` `-O2`/`-Os` PASS; `interface/hil_bridge.py` +
 `tests/test_hil_bridge.py`; `0ed6bf0` §15 quickstart; `#48910577312` 5/5 PASS,
-`6,837` tests), and **12-profile student benchmark** (`c8bb659`, `#48912507239`
+`6,837` tests), **12-profile student benchmark** (`c8bb659`, `#48912507239`
 PASS: `4,920 B` weights, `1,536 B` arena, `0.988` val / `0.982` test acc,
-`60/96` student vs `94/96` rules). Historical checkpoints §§1-473 are indexed
-through the [REVIEW.md][review] Reading Map; do not append historical
-checkpoint logs here.
+`60/96` student vs `94/96` rules), and **4-mode feature ablation** (`f16ceab`,
+`main` CI `#48948098250` 5/5 PASS, Cloud Lab `#48948259165` `dagger_rounds=0`:
+`stateless` `64/96` at `4,920 B`, `history` `79/96` at `8,968 B`, `flank`
+`56/96` at `8,176 B`, `history_flank` `81/96` at `9,416 B` / `1,536 B` arena
+with `56/56` on 7/12 profiles vs `94/96` rules). Historical checkpoints
+§§1-473 are indexed through the [REVIEW.md][review] Reading Map; do not append
+historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 
@@ -103,7 +107,7 @@ checkpoint logs here.
      `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,
      `T-Decision-1`) for training-data provenance and Jev non-contamination
      before any download or labeling use.
-3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,320 tests),
+3. **Cloud verification workbench:** `ci.yml` runs fast core tests (1,325 tests),
    GCC `-fanalyzer` + Clang checks, Cortex-M55 build/stack audit (48 objects),
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on

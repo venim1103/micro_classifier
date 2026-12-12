@@ -42,7 +42,13 @@ from sim.rules_stress import (
     c_host_action,
     run_stress_matrix,
 )
-from train.rover_demo import observation_to_features, pre_inference_reject_status
+from train.rover_demo import (
+    FEATURE_MODES,
+    RoverFlankTracker,
+    infer_feature_mode_from_input_count,
+    observation_to_features,
+    pre_inference_reject_status,
+)
 
 BENCHMARK_SCHEMA = "micro-classifier/rover-student-benchmark/1"
 
@@ -118,8 +124,15 @@ def c_student_decide_frame(
     *,
     arena: np.ndarray,
     ws: CNNWorkspace,
+    feature_mode: str | None = None,
+    flank_tracker: RoverFlankTracker | None = None,
 ) -> tuple[bytes, np.ndarray | None, np.ndarray | None]:
     """Run pre-inference guard + C11 `mc_nn_infer` and emit a 36 B or 100 B CRC32 wire frame."""
+    mode = (
+        infer_feature_mode_from_input_count(c_desc.input_count)
+        if feature_mode is None
+        else feature_mode
+    )
     state = decode_state(state_frame)
     reject_status = pre_inference_reject_status(observation, state, config, settings)
 
@@ -135,7 +148,13 @@ def c_student_decide_frame(
         c_dec.answer_mask = 0
         return _encode_c_decision(lib, c_dec), None, None
 
-    feat_in = observation_to_features(observation, config)
+    feat_in = observation_to_features(
+        observation,
+        config,
+        settings=settings,
+        feature_mode=mode,
+        flank_tracker=flank_tracker,
+    )
     answers = (CAnswer * 3)()
     null_trunk = CNNTrunkFn()
     rc = lib.mc_nn_infer(
@@ -175,12 +194,19 @@ def run_student_episode(
     seed: int,
     *,
     qmodel: QuantizedModel | None = None,
+    feature_mode: str | None = None,
 ) -> dict[str, Any]:
     """Run one closed-loop episode driven by C11 `mc_nn_infer` -> wire -> `mc_v0_rules_host_action`."""
+    mode = (
+        infer_feature_mode_from_input_count(c_desc.input_count)
+        if feature_mode is None
+        else feature_mode
+    )
     config = profile.config
     settings = profile.settings
     env = RoverEnv(config, make_scenario(scene, seed=seed))
     observation, info = env.reset(seed=seed)
+    flank_tracker = RoverFlankTracker() if mode in ("flank", "history_flank") else None
 
     arena = np.zeros((c_desc.required_arena_bytes,), dtype=np.int8)
     features = np.zeros((c_desc.feature_count,), dtype=np.float32)
@@ -219,6 +245,8 @@ def run_student_episode(
             settings,
             arena=arena,
             ws=ws,
+            feature_mode=mode,
+            flank_tracker=flank_tracker,
         )
         decoded = decode_decision(c_frame)
         statuses[Status(decoded.status).name] += 1
@@ -285,6 +313,7 @@ def benchmark_student_vs_rules(
     weights_dir: str | Path,
     model_name: str,
     qmodel: QuantizedModel | None = None,
+    feature_mode: str | None = None,
     profiles: Sequence[StressProfile] = STRESS_PROFILES,
     scenes: Sequence[str] = SCENES,
     seeds: Sequence[int] = (20261020,),
@@ -300,6 +329,13 @@ def benchmark_student_vs_rules(
         lib, c_desc, _ = compile_student_library(
             weights_dir, model_name, tmp_dir, optimization=optimization
         )
+        inferred_mode = infer_feature_mode_from_input_count(c_desc.input_count)
+        resolved_mode = inferred_mode if feature_mode is None else feature_mode
+        if resolved_mode != inferred_mode:
+            raise ValueError(
+                f"compiled model input_count={c_desc.input_count} implies {inferred_mode!r}, "
+                f"got feature_mode={resolved_mode!r}"
+            )
 
         rules_report = run_stress_matrix(
             profiles=prof_tuple,
@@ -317,7 +353,13 @@ def benchmark_student_vs_rules(
             for scene in scene_tuple:
                 for seed in seed_tuple:
                     ep = run_student_episode(
-                        lib, c_desc, profile, scene, seed, qmodel=qmodel
+                        lib,
+                        c_desc,
+                        profile,
+                        scene,
+                        seed,
+                        qmodel=qmodel,
+                        feature_mode=resolved_mode,
                     )
                     student_episodes.append(ep)
                     prof_eps.append(ep)
@@ -358,6 +400,7 @@ def benchmark_student_vs_rules(
 
         model_info = {
             "model_name": model_name,
+            "feature_mode": resolved_mode,
             "model_version": c_desc.model_version,
             "catalogue_version": c_desc.catalogue_version,
             "input_count": c_desc.input_count,
@@ -434,11 +477,13 @@ def format_comparison_markdown(report: dict[str, Any]) -> str:
     r_tot = report["rules_totals"]
     s_tot = report["student_totals"]
     w_str = f"{m['weight_bytes']} B" if m["weight_bytes"] is not None else "n/a"
+    mode_str = m.get("feature_mode", "stateless")
     lines = [
         f"### Demo Task #1: C11 INT8 Student (`{m['model_name']}`) vs Frozen Rules (`a3c7e56`)",
         "",
         (
-            f"_Synthetic closed-loop benchmark only (`weights={w_str}`, "
+            f"_Synthetic closed-loop benchmark only (`mode={mode_str}`, "
+            f"`inputs={m['input_count']}`, `weights={w_str}`, "
             f"`arena={m['required_arena_bytes']} B`, `seeds={report['seeds']}`); "
             "not physical VL53L8CX or STM32N6570-DK qualification._"
         ),
@@ -479,6 +524,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--weights-dir", type=Path, required=True)
     parser.add_argument("--model-name", type=str, default="rover_demo_v1")
     parser.add_argument(
+        "--feature-mode",
+        type=str,
+        default="auto",
+        choices=("auto", *FEATURE_MODES),
+        help="Input feature mode (default: auto-detected from compiled model_desc.input_count)",
+    )
+    parser.add_argument(
         "--profiles",
         type=str,
         default="baseline,noise_elevated,dropout_elevated",
@@ -497,6 +549,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = benchmark_student_vs_rules(
         weights_dir=args.weights_dir,
         model_name=args.model_name,
+        feature_mode=None if args.feature_mode == "auto" else args.feature_mode,
         profiles=profiles,
         seeds=seeds,
     )

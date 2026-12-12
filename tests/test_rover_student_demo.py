@@ -14,8 +14,11 @@ from sim.rules_stress import PROFILES_BY_NAME, SCENES
 from sim.student_benchmark import benchmark_student_vs_rules, format_comparison_markdown
 from train import TrainConfig, load_checkpoint, resolve_architecture
 from train.rover_demo import (
+    FEATURE_MODES,
     ROVER_WEIGHT_BUDGET_BYTES,
+    RoverFlankTracker,
     collect_rover_oracle_dataset,
+    infer_feature_mode_from_input_count,
     observation_to_features,
     pre_inference_reject_status,
     rover_student_spec,
@@ -173,3 +176,89 @@ def test_rover_demo_end_to_end_train_export_c11_benchmark(tmp_path):
     assert "Demo Task #1: C11 INT8 Student (`rover_demo_v1`) vs Frozen Rules" in md
     assert "int8_diff=0" in md
     print("\n" + md)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected_inputs"),
+    [("stateless", 132), ("history", 261), ("flank", 141), ("history_flank", 269)],
+)
+def test_rover_feature_modes_shapes_and_flank_tracker(mode, expected_inputs):
+    assert mode in FEATURE_MODES
+    task = rover_task_spec(feature_mode=mode)
+    student = rover_student_spec(model_version=1, feature_mode=mode)
+    resolved = resolve_architecture(task, student)
+    assert task.input_count == expected_inputs
+    assert infer_feature_mode_from_input_count(expected_inputs) == mode
+    assert resolved.feature_count == 32
+    assert resolved.required_arena_bytes <= 2048
+
+    cfg = Config()
+    settings = RuleSettings()
+    env = RoverEnv(cfg, make_scenario("obstacle", seed=20261020))
+    obs, _ = env.reset(seed=20261020)
+    tracker = RoverFlankTracker()
+    for _ in range(cfg.latency_ticks + 4):
+        obs, _, _, _, _ = env.step(np.array([0.4, 0.2]))
+    feat = observation_to_features(
+        obs, cfg, settings=settings, feature_mode=mode, flank_tracker=tracker
+    )
+    assert feat.shape == (expected_inputs,)
+    assert feat.dtype == np.float32
+    assert np.isfinite(feat).all()
+    if mode in ("flank", "history_flank"):
+        flank_bins = feat[-8:]
+        assert float(flank_bins.min()) >= 0.0 and float(flank_bins.max()) <= 1.0
+
+
+def test_rover_history_flank_with_train_only_dagger_c11_parity(tmp_path):
+    if shutil.which("cc") is None:
+        pytest.skip("host C compiler unavailable")
+
+    dataset = collect_rover_oracle_dataset(
+        profiles=(PROFILES_BY_NAME["baseline"],),
+        scenes=("clear", "obstacle", "slalom"),
+        seeds=(20261201, 20261202),
+        use_memory=True,
+        jitter_prob=0.10,
+        jitter_seed=20261212,
+        feature_mode="history_flank",
+    )
+    assert dataset.feature_mode == "history_flank"
+    assert dataset.inputs.shape[1] == 269
+
+    out_dir = tmp_path / "rover_hf"
+    summary = train_and_export_rover_demo(
+        out_dir,
+        dataset=dataset,
+        model_name="rover_hf_v1",
+        model_version=2,
+        feature_mode="history_flank",
+        dagger_rounds=1,
+        train_config=TrainConfig(epochs=12, batch_size=64, lr=1e-2, seed=20261212),
+        split_seed=20261212,
+    )
+    assert summary["feature_mode"] == "history_flank"
+    assert summary["dagger_rounds"] == 1
+    assert summary["dagger_samples_added"] > 0
+    mem = summary["export_manifest"]["memory"]
+    assert mem["weight_bytes"] < ROVER_WEIGHT_BUDGET_BYTES
+    assert mem["weight_bytes"] < 16 * 1024
+    assert mem["required_arena_bytes"] <= 2048
+
+    folded_model, _ = load_checkpoint(out_dir / "train" / "checkpoint.pt", folded=True)
+    cal_x = np.load(out_dir / "train" / "calibration_inputs.npy")
+    qmodel = quantize_student(folded_model, cal_x)
+
+    report = benchmark_student_vs_rules(
+        weights_dir=out_dir / "export",
+        model_name="rover_hf_v1",
+        qmodel=qmodel,
+        profiles=(PROFILES_BY_NAME["baseline"],),
+        scenes=("clear", "obstacle"),
+        seeds=(20261020,),
+        use_memory=True,
+    )
+    assert report["model"]["feature_mode"] == "history_flank"
+    assert report["student_totals"]["int8_mismatches"] == 0
+    assert report["student_totals"]["wire_mismatches"] == 0
+    assert report["student_totals"]["action_mismatches"] == 0

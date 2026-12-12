@@ -31,6 +31,22 @@ on:
         required: false
         type: string
         default: "40"
+      feature_mode:
+        description: "Feature representation for student-benchmark (ablation runs all 4 modes)"
+        required: false
+        type: choice
+        default: ablation
+        options:
+          - ablation
+          - stateless
+          - history
+          - flank
+          - history_flank
+      dagger_rounds:
+        description: "Train-only DAgger rounds for student-benchmark (0 disables)"
+        required: false
+        type: string
+        default: "0"
       register_motion:
         description: "Enable RuleSettings(register_motion=True) for rules-scorecard"
         required: false
@@ -184,7 +200,7 @@ jobs:
     name: Demo Task #1 Student vs Frozen Rules Benchmark
     if: inputs.task == 'student-benchmark'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -204,37 +220,87 @@ jobs:
         env:
           LAB_SEEDS: ${{ inputs.seeds }}
           LAB_EPOCHS: ${{ inputs.epochs }}
+          LAB_FEATURE_MODE: ${{ inputs.feature_mode }}
+          LAB_DAGGER_ROUNDS: ${{ inputs.dagger_rounds }}
         run: |
           set -euo pipefail
           mkdir -p /tmp/lab-student
-          python -m train.rover_demo \
-            --output /tmp/lab-student \
-            --epochs "${LAB_EPOCHS}" \
-            --seed 20261212 | tee /tmp/lab-student/train.log
-          python -m sim.student_benchmark \
-            --weights-dir /tmp/lab-student/export \
-            --model-name rover_demo_v1 \
-            --profiles all \
-            --seeds "${LAB_SEEDS}" \
-            --output /tmp/lab-student/benchmark.json | tee /tmp/lab-student/summary.md
-          {
-            cat /tmp/lab-student/summary.md
-            echo ""
-            echo "#### Training Summary"
-            echo ""
-            echo '```text'
-            cat /tmp/lab-student/train.log
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "${LAB_FEATURE_MODE}" = "ablation" ]; then
+            MODES="stateless history flank history_flank"
+          else
+            MODES="${LAB_FEATURE_MODE}"
+          fi
+          for mode in ${MODES}; do
+            echo "=== Running Demo Task #1 feature_mode=${mode} (dagger_rounds=${LAB_DAGGER_ROUNDS}) ==="
+            out_dir="/tmp/lab-student/${mode}"
+            mkdir -p "${out_dir}"
+            python -m train.rover_demo \
+              --output "${out_dir}" \
+              --feature-mode "${mode}" \
+              --dagger-rounds "${LAB_DAGGER_ROUNDS}" \
+              --epochs "${LAB_EPOCHS}" \
+              --seed 20261212 | tee "${out_dir}/train.log"
+            python -m sim.student_benchmark \
+              --weights-dir "${out_dir}/export" \
+              --model-name rover_demo_v1 \
+              --feature-mode "${mode}" \
+              --profiles all \
+              --seeds "${LAB_SEEDS}" \
+              --output "${out_dir}/benchmark.json" | tee "${out_dir}/summary.md"
+          done
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("/tmp/lab-student")
+          mode_arg = os.environ["LAB_FEATURE_MODE"]
+          dagger = os.environ["LAB_DAGGER_ROUNDS"]
+          modes = (
+              ["stateless", "history", "flank", "history_flank"]
+              if mode_arg == "ablation"
+              else [mode_arg]
+          )
+          lines = [
+              f"### Demo Task #1 Feature-Mode Ablation (`dagger_rounds={dagger}`, `seeds={os.environ['LAB_SEEDS']}`)",
+              "",
+              "_Synthetic closed-loop C11 benchmark only; all qualification and admission flags remain `false`._",
+              "",
+              "| Feature Mode | Inputs | INT8 Weights (B) | Arena (B) | Val Acc | Test Acc | Student OK | Student Coll | Student T/O | Rules OK | Action Diff |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+          ]
+          for mode in modes:
+              train_sum = json.loads((root / mode / "rover_demo_summary.json").read_text())
+              bench = json.loads((root / mode / "benchmark.json").read_text())
+              mem = train_sum["export_manifest"]["memory"]
+              val_acc = train_sum["train_metrics"]["val_post_calibration"]["mean_accuracy"]
+              test_acc = train_sum["train_metrics"]["test_post_calibration"]["mean_accuracy"]
+              s = bench["student_totals"]
+              r = bench["rules_totals"]
+              lines.append(
+                  f"| `{mode}` | {bench['model']['input_count']} | {mem['weight_bytes']} "
+                  f"| {mem['required_arena_bytes']} | {val_acc:.3f} | {test_acc:.3f} "
+                  f"| **{s['success']}/{s['episodes']}** | {s['collision']} | {s['timeout']} "
+                  f"| {r['success']}/{r['episodes']} | {s['action_mismatches']} |"
+              )
+          ablation_md = "\n".join(lines) + "\n"
+          (root / "ablation_summary.md").write_text(ablation_md, encoding="utf-8")
+          print(ablation_md)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
+              fh.write(ablation_md)
+              for mode in modes:
+                  fh.write("\n" + (root / mode / "summary.md").read_text(encoding="utf-8"))
+          PY
 
       - uses: actions/upload-artifact@v4
         with:
           name: student-benchmark-report
           path: |
-            /tmp/lab-student/summary.md
-            /tmp/lab-student/benchmark.json
-            /tmp/lab-student/rover_demo_summary.json
-            /tmp/lab-student/export/rover_demo_v1_manifest.json
+            /tmp/lab-student/ablation_summary.md
+            /tmp/lab-student/*/summary.md
+            /tmp/lab-student/*/benchmark.json
+            /tmp/lab-student/*/rover_demo_summary.json
+            /tmp/lab-student/*/export/rover_demo_v1_manifest.json
           retention-days: 7
 
   m1a-export-probes:

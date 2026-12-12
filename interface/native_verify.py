@@ -528,6 +528,27 @@ def bind_native(path):
                 ctypes.POINTER(CHostAction),
             ],
         ),
+        "mc_v0_rules_flank_update": (
+            ctypes.c_int,
+            [
+                ctypes.POINTER(CRulesInput),
+                ctypes.POINTER(CRulesConfig),
+                ctypes.POINTER(CRulesSettings),
+                ctypes.POINTER(CRulesMemory),
+                float_pointer,
+            ],
+        ),
+        "mc_v0_rules_pack_history_flank": (
+            ctypes.c_int,
+            [
+                ctypes.POINTER(CRulesInput),
+                ctypes.POINTER(CRulesConfig),
+                ctypes.POINTER(CRulesSettings),
+                ctypes.POINTER(CRulesMemory),
+                float_pointer,
+                ctypes.c_size_t,
+            ],
+        ),
         "mc_nn_validate_model": (ctypes.c_int, [ctypes.POINTER(CNNModelDesc)]),
         "mc_nn_trunk_cpu": (
             ctypes.c_int,

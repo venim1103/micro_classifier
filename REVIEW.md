@@ -2047,6 +2047,45 @@ ablation (**`#48948259165`** on `main` @ `f16ceab`, `dagger_rounds=0`,
   parity for `history_flank` are actively verified in
   `tests/test_rover_student_demo.py`).
 
+## 497. Demo Task #1 `history_flank` + Train-Only DAgger (`dagger_rounds=1`) Cloud Lab Run (`#48962800401`) (2026-12-12)
+
+Full `main` CI (`#48961883305` on `cdabbaf`, §496 docs) passed all 5 jobs.
+Executed Cloud Lab run **`#48962800401`** on `main` (`cdabbaf`,
+`task=student-benchmark`, `feature_mode=history_flank`, `dagger_rounds=1`,
+`seeds=20261020,20261021`, `epochs=40`, `seed=20261212`):
+
+- **Training & Dual Export (`train.rover_demo`, `feature_mode=history_flank`, `dagger_rounds=1`):**
+  - Exported `rover_demo_v1` with **`269` inputs**, **`9,416 B` INT8 weights**
+    (`< 32 KiB` budget), and **`1,536 B` arena** (zero firmware/export edits).
+  - Offline calibrated accuracies: **`val_acc = 0.990`**, **`test_acc = 0.987`**
+    (up from `0.983` test acc at `dagger_rounds=0`).
+- **Closed-Loop C11 Benchmark (`sim.student_benchmark --profiles all`, 96 held-out episodes):**
+
+  | Model / Run | Weights (B) | Arena (B) | Val Acc | Test Acc | Success | Collisions | Timeouts | Action Diff |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Frozen Rules (`a3c7e56`) | — | — | — | — | **94/96** | 0 | 2 | 0 |
+  | `stateless`, `dagger=0` (`#48948259165`) | 4,920 | 1,536 | 0.988 | 0.983 | **64/96** | 32 | 0 | 0 |
+  | `history_flank`, `dagger=0` (`#48948259165`) | 9,416 | 1,536 | 0.991 | 0.983 | **81/96** | 15 | 0 | 0 |
+  | `history_flank`, `dagger=1` (`#48962800401`) | 9,416 | 1,536 | 0.990 | 0.987 | **95/96** | 1 | 0 | 0 |
+
+  - **11 of 12 stress profiles reached `8/8` (`0` collisions, `0` timeouts)**,
+    including unseen heavy/extreme profiles (`dropout_heavy` `4/8 → 8/8`,
+    `latency_extreme` `4/8 → 8/8`, `combined_harsh` `5/8 → 8/8` vs. rules `7/8`,
+    and `noise_extreme` `8/8` vs. rules `7/8`).
+  - Sole remaining collision: `combined_moderate` `obstacle:20261020(COLLISION)`
+    (`7/8` on that profile).
+  - Artifact uploaded: `student-benchmark-report` (`9,925 B`, artifact ID
+    `16611868917`).
+- **Evidence limits & analysis notes:** Synthetic closed-loop simulator
+  benchmark only; all qualification and command-admission flags remain `false`.
+  While `history_flank (dagger=1)` exceeded frozen rules on episode completion
+  (`95/96` vs. `94/96`, eliminating both `corridor` timeouts), frozen rules
+  retain `0` collisions vs. `1` collision. As in §§495–496,
+  `sim.student_benchmark` CLI runs with `qmodel=None` (`0`-LSB INT8 & wire
+  parity for `history_flank` + `dagger_rounds=1` are actively verified in
+  `tests/test_rover_student_demo.py`; `action_diff = 0` was verified on every
+  tick of all 96 episodes).
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

@@ -242,6 +242,8 @@ jobs:
               --seed 20261212 | tee "${out_dir}/train.log"
             python -m sim.student_benchmark \
               --weights-dir "${out_dir}/export" \
+              --checkpoint "${out_dir}/train/checkpoint.pt" \
+              --calibration-inputs "${out_dir}/train/calibration_inputs.npy" \
               --model-name rover_demo_v1 \
               --feature-mode "${mode}" \
               --profiles all \
@@ -264,10 +266,10 @@ jobs:
           lines = [
               f"### Demo Task #1 Feature-Mode Ablation (`dagger_rounds={dagger}`, `seeds={os.environ['LAB_SEEDS']}`)",
               "",
-              "_Synthetic closed-loop C11 benchmark only; all qualification and admission flags remain `false`._",
+              "_Synthetic closed-loop C11 benchmark only (per-tick 0-LSB INT8 & wire parity verified against Python); all qualification and admission flags remain `false`._",
               "",
-              "| Feature Mode | Inputs | INT8 Weights (B) | Arena (B) | Val Acc | Test Acc | Student OK | Student Coll | Student T/O | Rules OK | Action Diff |",
-              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+              "| Feature Mode | Inputs | INT8 Weights (B) | Arena (B) | Val Acc | Test Acc | Student OK | Student Coll | Student T/O | Rules OK | Parity Ticks | INT8 Diff | Wire Diff | Action Diff |",
+              "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
           ]
           for mode in modes:
               train_sum = json.loads((root / mode / "rover_demo_summary.json").read_text())
@@ -281,7 +283,8 @@ jobs:
                   f"| `{mode}` | {bench['model']['input_count']} | {mem['weight_bytes']} "
                   f"| {mem['required_arena_bytes']} | {val_acc:.3f} | {test_acc:.3f} "
                   f"| **{s['success']}/{s['episodes']}** | {s['collision']} | {s['timeout']} "
-                  f"| {r['success']}/{r['episodes']} | {s['action_mismatches']} |"
+                  f"| {r['success']}/{r['episodes']} | {s['parity_checked_ticks']} "
+                  f"| {s['int8_mismatches']} | {s['wire_mismatches']} | {s['action_mismatches']} |"
               )
           ablation_md = "\n".join(lines) + "\n"
           (root / "ablation_summary.md").write_text(ablation_md, encoding="utf-8")

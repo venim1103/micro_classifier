@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 import json
+import sys
 import tempfile
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -13,7 +14,11 @@ from typing import Any
 
 import numpy as np
 
-from export.harness_export import QuantizedModel, run_quantized_reference
+from export.harness_export import (
+    QuantizedModel,
+    quantize_student,
+    run_quantized_reference,
+)
 from interface import native_verify
 from interface.native_verify import (
     ROOT,
@@ -42,6 +47,7 @@ from sim.rules_stress import (
     c_host_action,
     run_stress_matrix,
 )
+from train import load_checkpoint
 from train.rover_demo import (
     FEATURE_MODES,
     RoverFlankTracker,
@@ -51,6 +57,26 @@ from train.rover_demo import (
 )
 
 BENCHMARK_SCHEMA = "micro-classifier/rover-student-benchmark/1"
+
+
+def load_quantized_reference(
+    checkpoint_path: str | Path,
+    calibration_inputs_path: str | Path | None = None,
+) -> QuantizedModel:
+    """Load folded checkpoint + calibration_inputs.npy to build Python INT8 reference."""
+    ckpt = Path(checkpoint_path)
+    if not ckpt.is_file():
+        raise FileNotFoundError(f"missing checkpoint file: {ckpt}")
+    cal_path = (
+        ckpt.parent / "calibration_inputs.npy"
+        if calibration_inputs_path is None
+        else Path(calibration_inputs_path)
+    )
+    if not cal_path.is_file():
+        raise FileNotFoundError(f"missing calibration inputs file: {cal_path}")
+    folded_model, _ = load_checkpoint(ckpt, folded=True)
+    cal_x = np.asarray(np.load(cal_path), dtype=np.float32)
+    return quantize_student(folded_model, cal_x)
 
 
 def compile_student_library(
@@ -221,10 +247,12 @@ def run_student_episode(
     int8_mismatches = 0
     wire_mismatches = 0
     action_mismatches = 0
+    parity_checked_ticks = 0
     max_prob_abs_err = 0.0
     max_action_abs_err = 0.0
     min_clearance_m = _surface_clearance_m(env)
     ticks = 0
+    parity_records: list[tuple[np.ndarray, np.ndarray, Any]] = []
 
     while not env.done:
         state_frame = encode_state(state_from_observation(observation))
@@ -252,21 +280,7 @@ def run_student_episode(
         statuses[Status(decoded.status).name] += 1
 
         if qmodel is not None and feat_in is not None and final_i8 is not None:
-            py_ref = run_quantized_reference(qmodel, feat_in[None, :])
-            if not np.array_equal(final_i8, py_ref["final_trunk_i8"][0]):
-                int8_mismatches += 1
-            for h_idx, head in enumerate(qmodel.heads):
-                ans = decoded.answers[h_idx]
-                py_sel = int(py_ref["selected"][head.name][0])
-                py_probs = py_ref["probabilities"][head.name][0]
-                prob_err = float(
-                    np.max(
-                        np.abs(np.asarray(ans.probabilities, dtype=np.float32) - py_probs)
-                    )
-                )
-                max_prob_abs_err = max(max_prob_abs_err, prob_err)
-                if ans.selected != py_sel or prob_err > 1e-6:
-                    wire_mismatches += 1
+            parity_records.append((feat_in, final_i8, decoded))
 
         py_action = host_action(state_frame, c_frame, config=config, settings=settings)
         c_action, _ = c_host_action(lib, state_frame, c_frame, config, settings)
@@ -278,6 +292,28 @@ def run_student_episode(
         observation, _, _, _, info = env.step(c_action)
         min_clearance_m = min(min_clearance_m, _surface_clearance_m(env))
         ticks += 1
+
+    if qmodel is not None and parity_records:
+        batch_feats = np.ascontiguousarray(
+            np.vstack([rec[0] for rec in parity_records]), dtype=np.float32
+        )
+        py_ref = run_quantized_reference(qmodel, batch_feats)
+        parity_checked_ticks = len(parity_records)
+        for rec_idx, (_, final_i8, decoded) in enumerate(parity_records):
+            if not np.array_equal(final_i8, py_ref["final_trunk_i8"][rec_idx]):
+                int8_mismatches += 1
+            for h_idx, head in enumerate(qmodel.heads):
+                ans = decoded.answers[h_idx]
+                py_sel = int(py_ref["selected"][head.name][rec_idx])
+                py_probs = py_ref["probabilities"][head.name][rec_idx]
+                prob_err = float(
+                    np.max(
+                        np.abs(np.asarray(ans.probabilities, dtype=np.float32) - py_probs)
+                    )
+                )
+                max_prob_abs_err = max(max_prob_abs_err, prob_err)
+                if ans.selected != py_sel or prob_err > 1e-6:
+                    wire_mismatches += 1
 
     outcome = (
         "SUCCESS"
@@ -300,6 +336,7 @@ def run_student_episode(
         "distance_to_goal_m": float(info["distance_to_goal_m"]),
         "min_clearance_m": min_clearance_m,
         "statuses": statuses,
+        "parity_checked_ticks": parity_checked_ticks,
         "int8_mismatches": int8_mismatches,
         "wire_mismatches": wire_mismatches,
         "action_mismatches": action_mismatches,
@@ -335,6 +372,11 @@ def benchmark_student_vs_rules(
             raise ValueError(
                 f"compiled model input_count={c_desc.input_count} implies {inferred_mode!r}, "
                 f"got feature_mode={resolved_mode!r}"
+            )
+        if qmodel is not None and qmodel.input_count != c_desc.input_count:
+            raise ValueError(
+                f"qmodel input_count={qmodel.input_count} does not match compiled "
+                f"model input_count={c_desc.input_count}"
             )
 
         rules_report = run_stress_matrix(
@@ -379,6 +421,9 @@ def benchmark_student_vs_rules(
                         e["statuses"]["REJECT_OUT_OF_DOMAIN"] for e in prof_eps
                     ),
                     "min_clearance_m": min(e["min_clearance_m"] for e in prof_eps),
+                    "parity_checked_ticks": sum(
+                        e["parity_checked_ticks"] for e in prof_eps
+                    ),
                     "int8_mismatches": sum(e["int8_mismatches"] for e in prof_eps),
                     "wire_mismatches": sum(e["wire_mismatches"] for e in prof_eps),
                     "action_mismatches": sum(e["action_mismatches"] for e in prof_eps),
@@ -440,6 +485,10 @@ def benchmark_student_vs_rules(
         "success": sum(int(e["success"]) for e in student_episodes),
         "collision": sum(int(e["collision"]) for e in student_episodes),
         "timeout": sum(int(e["timeout"]) for e in student_episodes),
+        "parity_checked": qmodel is not None,
+        "parity_checked_ticks": sum(
+            e["parity_checked_ticks"] for e in student_episodes
+        ),
         "int8_mismatches": sum(e["int8_mismatches"] for e in student_episodes),
         "wire_mismatches": sum(e["wire_mismatches"] for e in student_episodes),
         "action_mismatches": sum(e["action_mismatches"] for e in student_episodes),
@@ -478,13 +527,20 @@ def format_comparison_markdown(report: dict[str, Any]) -> str:
     s_tot = report["student_totals"]
     w_str = f"{m['weight_bytes']} B" if m["weight_bytes"] is not None else "n/a"
     mode_str = m.get("feature_mode", "stateless")
+    parity_str = (
+        f"verified ({s_tot.get('parity_checked_ticks', 0)} ticks, "
+        f"max_prob_err={s_tot.get('max_prob_abs_err', 0.0):.2e})"
+        if s_tot.get("parity_checked", False)
+        else "unchecked"
+    )
     lines = [
         f"### Demo Task #1: C11 INT8 Student (`{m['model_name']}`) vs Frozen Rules (`a3c7e56`)",
         "",
         (
             f"_Synthetic closed-loop benchmark only (`mode={mode_str}`, "
             f"`inputs={m['input_count']}`, `weights={w_str}`, "
-            f"`arena={m['required_arena_bytes']} B`, `seeds={report['seeds']}`); "
+            f"`arena={m['required_arena_bytes']} B`, `seeds={report['seeds']}`, "
+            f"`parity={parity_str}`); "
             "not physical VL53L8CX or STM32N6570-DK qualification._"
         ),
         "",
@@ -524,6 +580,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--weights-dir", type=Path, required=True)
     parser.add_argument("--model-name", type=str, default="rover_demo_v1")
     parser.add_argument(
+        "--checkpoint",
+        type=Path,
+        default=None,
+        help="Optional calibrated checkpoint.pt to actively verify 0-LSB INT8 trunk and wire parity per tick",
+    )
+    parser.add_argument(
+        "--calibration-inputs",
+        type=Path,
+        default=None,
+        help="Optional calibration_inputs.npy path (defaults to <checkpoint_dir>/calibration_inputs.npy)",
+    )
+    parser.add_argument(
         "--feature-mode",
         type=str,
         default="auto",
@@ -540,6 +608,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--output", type=Path, default=None)
     args = parser.parse_args(argv)
 
+    if args.calibration_inputs is not None and args.checkpoint is None:
+        parser.error("--calibration-inputs requires --checkpoint")
+
+    qmodel = (
+        load_quantized_reference(args.checkpoint, args.calibration_inputs)
+        if args.checkpoint is not None
+        else None
+    )
+
     profiles = (
         STRESS_PROFILES
         if args.profiles == "all"
@@ -549,6 +626,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     report = benchmark_student_vs_rules(
         weights_dir=args.weights_dir,
         model_name=args.model_name,
+        qmodel=qmodel,
         feature_mode=None if args.feature_mode == "auto" else args.feature_mode,
         profiles=profiles,
         seeds=seeds,
@@ -560,6 +638,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             json.dumps(report, indent=2, sort_keys=True, allow_nan=False) + "\n",
             encoding="utf-8",
         )
+    if qmodel is not None:
+        s_tot = report["student_totals"]
+        if (
+            s_tot["parity_checked_ticks"] <= 0
+            or s_tot["int8_mismatches"] > 0
+            or s_tot["wire_mismatches"] > 0
+            or s_tot["action_mismatches"] > 0
+        ):
+            print(
+                "ERROR: closed-loop C11 vs Python quantized parity check failed: "
+                f"checked_ticks={s_tot['parity_checked_ticks']}, "
+                f"int8_diff={s_tot['int8_mismatches']}, "
+                f"wire_diff={s_tot['wire_mismatches']}, "
+                f"action_diff={s_tot['action_mismatches']}",
+                file=sys.stderr,
+            )
+            return 1
     return 0
 
 
@@ -569,6 +664,7 @@ __all__ = [
     "c_student_decide_frame",
     "compile_student_library",
     "format_comparison_markdown",
+    "load_quantized_reference",
     "run_student_episode",
 ]
 

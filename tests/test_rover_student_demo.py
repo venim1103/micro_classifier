@@ -11,7 +11,12 @@ from interface.protocol import Status, decode_decision
 from sim.rover import Config, RoverEnv, make_scenario, state_from_observation
 from sim.rules import RuleSettings
 from sim.rules_stress import PROFILES_BY_NAME, SCENES
-from sim.student_benchmark import benchmark_student_vs_rules, format_comparison_markdown
+from sim.student_benchmark import (
+    benchmark_student_vs_rules,
+    format_comparison_markdown,
+    load_quantized_reference,
+    main,
+)
 from train import TrainConfig, load_checkpoint, resolve_architecture
 from train.rover_demo import (
     FEATURE_MODES,
@@ -259,6 +264,50 @@ def test_rover_history_flank_with_train_only_dagger_c11_parity(tmp_path):
         use_memory=True,
     )
     assert report["model"]["feature_mode"] == "history_flank"
+    assert report["student_totals"]["parity_checked"] is True
+    assert report["student_totals"]["parity_checked_ticks"] > 0
     assert report["student_totals"]["int8_mismatches"] == 0
     assert report["student_totals"]["wire_mismatches"] == 0
     assert report["student_totals"]["action_mismatches"] == 0
+
+    # Verify CLI --checkpoint wiring actively checks per-tick 0-LSB INT8 & wire parity
+    cli_json = tmp_path / "cli_benchmark.json"
+    rc = main(
+        [
+            "--weights-dir",
+            str(out_dir / "export"),
+            "--checkpoint",
+            str(out_dir / "train" / "checkpoint.pt"),
+            "--model-name",
+            "rover_hf_v1",
+            "--profiles",
+            "baseline",
+            "--seeds",
+            "20261020",
+            "--output",
+            str(cli_json),
+        ]
+    )
+    assert rc == 0
+    cli_report = json.loads(cli_json.read_text(encoding="utf-8"))
+    assert cli_report["student_totals"]["parity_checked"] is True
+    assert cli_report["student_totals"]["parity_checked_ticks"] > 0
+    assert cli_report["student_totals"]["int8_mismatches"] == 0
+    assert cli_report["student_totals"]["wire_mismatches"] == 0
+    assert cli_report["student_totals"]["action_mismatches"] == 0
+    assert "parity=verified" in format_comparison_markdown(cli_report)
+
+    with pytest.raises(FileNotFoundError):
+        load_quantized_reference(
+            out_dir / "train" / "checkpoint.pt", tmp_path / "missing_cal.npy"
+        )
+    with pytest.raises(SystemExit) as exc_info:
+        main(
+            [
+                "--weights-dir",
+                str(out_dir / "export"),
+                "--calibration-inputs",
+                str(out_dir / "train" / "calibration_inputs.npy"),
+            ]
+        )
+    assert exc_info.value.code != 0

@@ -2086,6 +2086,55 @@ Executed Cloud Lab run **`#48962800401`** on `main` (`cdabbaf`,
   `tests/test_rover_student_demo.py`; `action_diff = 0` was verified on every
   tick of all 96 episodes).
 
+## 498. Demo Task #2 Non-Rover Portability Proof (`motor_health_v1`, `d8c8a38`, Main CI `#48973810482`) (2026-12-12)
+
+Implemented **Demo Task #2** (`train/motor_health_demo.py` and
+`tests/test_motor_health_demo.py`, committed at **`d8c8a38`**) with **zero
+edits to `firmware/`, `export/`, or `train/` core** to demonstrate generic
+harness portability outside the rover simulator:
+
+- **Task & Student Spec (`train/motor_health_demo.py`):**
+  - 1D 16-channel synthetic motor/bearing telemetry (`input_shape=(16,)`,
+    `aux_dim=0`, `catalogue_version=2`, zero `sim/` or `interface/` imports)
+    mapped to **4 non-rover typed heads** (question IDs `10–13`):
+    `fault_present` (`noul(2)`), `fault_subsystem` (`choice(3)`),
+    `severity_level` (`score(5)`), and `action_window` (`choice(4)`).
+  - Pure BN-folded INT8 MLP trunk (`16 -> 32 -> 24`, `spatial_layer_count=0`),
+    explicitly exercising the `MC_NN_OP_LINEAR`-only path, `nn_softmax_generic()`
+    3-class branch, `nn_compute_confidence()` 5-class `score` fallback, and
+    `wire_frame_hex: null` behavior for non-v0 catalogues.
+  - Deterministic unit-grouped synthetic dataset generator
+    (`generate_motor_health_dataset()`), `train_and_export_motor_health_demo()`,
+    and CLI entrypoint (`python -m train.motor_health_demo`).
+- **Footprint & Unmodified C11 Runtime Parity (`tests/test_motor_health_demo.py`):**
+  - Exact exported footprint: **`3,156 B` const weights** (`< 8 KiB` cap) and
+    **`64 B` activation arena**; static opset-13 float + signed INT8 QDQ ONNX
+    trunk (`[1, 16] -> [1, 24]`).
+  - Compiled generated `motor_health_v1_weights.c` directly against unmodified
+    `firmware/*.c` (`-std=c11 -O2 -Wall -Wextra -Werror -pedantic -Wshadow`),
+    verifying `mc_nn_validate_model() == 0`, **`0`-LSB INT8 trunk parity**,
+    exact class selection, `<= 1e-6` probability and Jev-confidence parity
+    across all 16 golden samples (including `noul` `-1.0` confidence), and
+    custom `mc_nn_trunk_fn` NPU swap-in with `arena = NULL`.
+- **Verification (`mcp-ci-test` `#48969002734` & `main` CI `#48973810482` on `d8c8a38`):**
+  - `mcp-ci-test` `#48969002734` (`e0c2416`): Ruff & `git diff --check` clean;
+    **1,328 passed, 1 expected QDQ xfail** in `465.57 s` (`origin/mcp-ci-test`
+    deleted).
+  - Full `main` CI **`#48973810482`** (`d8c8a38`) completed **5/5 SUCCESS**
+    (**6,845 passed, 1 expected QDQ xfail** total):
+    - `Lint, C/Arm & Fast Core Tests`: **1,328 passed, 1 xfailed** (`426.80 s`).
+    - `Synthetic Diagnostics & Audit Tests`: **5,517 passed** (`187.51 s`).
+    - `C Static Analysis & Cortex-M55 Build Audit`: GCC `-fanalyzer`, Clang C11,
+      48-object `-O0/-O2/-Os` audit, `0` dynamic stack (`micro_classifier_nn.c`
+      `-Os` `.text=4,552 B` / `392 B` stack; `micro_classifier_hil.c` `-Os`
+      `.text=736 B` / `304 B` stack).
+    - `Cortex-M55 Linked Execution (QEMU mps3-an547)`: `-O2` (`48,816 B` text)
+      and `-Os` (`46,000 B` text) ELFs both **`ALL CHECKS PASSED`**.
+- **Evidence limits:** Synthetic unit-grouped telemetry only; host C11 + ORT
+  CPU verification at the `mc_nn_infer()` boundary (`micro_classifier_codec.c`
+  remains intentionally pinned to provisional rover v0 catalogues `0`/`1`).
+  All qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

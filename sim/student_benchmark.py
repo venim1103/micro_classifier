@@ -541,7 +541,7 @@ def format_comparison_markdown(report: dict[str, Any]) -> str:
             f"`inputs={m['input_count']}`, `weights={w_str}`, "
             f"`arena={m['required_arena_bytes']} B`, `seeds={report['seeds']}`, "
             f"`parity={parity_str}`); "
-            "not physical VL53L8CX or STM32N6570-DK qualification._"
+            "not physical VL53L8CX or NUCLEO-N657X0-Q / STM32N6 qualification._"
         ),
         "",
         "| Profile | Rules OK | Rules Coll | Student OK | Student Coll | Student T/O | INT8 Diff | Wire Diff | Student Exposed |",

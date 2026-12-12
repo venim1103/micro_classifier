@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§500 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§501 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -69,9 +69,12 @@ zero edits to `firmware/`/`export/`/`train/` core: 16D telemetry -> 4 heads at
 **CLI `--checkpoint` per-tick parity** (`4e330c5`, `main` CI `#48980198578` 5/5
 PASS, Cloud Lab `#48980245630` `history_flank` `dagger_rounds=1`: **`95/96`**,
 **`14,573` checked ticks**, `int8_diff=0`, `wire_diff=0`,
-`max_prob_err=0.00e+00`, `action_diff=0`). Historical checkpoints §§1-473 are
-indexed through the [REVIEW.md][review] Reading Map; do not append historical
-checkpoint logs here.
+`max_prob_err=0.00e+00`, `action_diff=0`), **`NUCLEO-N657X0-Q` (`MB1940`)
+board pivot** (`4a2a6c4`, `main` CI `#48987701641` 5/5 PASS; §500), and
+**pure `history` + DAgger comparison** (Cloud Lab `#48988094330`: `8,968 B`
+weights, `85/96` with `11` collisions, `14,118` checked ticks, `0` mismatches;
+§501). Historical checkpoints §§1-473 are indexed through the
+[REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
 

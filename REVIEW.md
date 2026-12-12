@@ -2230,6 +2230,57 @@ historical review checkpoints (§§1–499) remain untouched.
   `NUCLEO-N657X0-Q` board execution or ST Edge AI Core 4.0.1 run exists yet.
   All qualification and command-admission flags remain `false`.
 
+## 501. Pure `history` + DAgger (`dagger_rounds=1`) Cloud Lab Run (`#48988094330`) & Final Nucleo String Cleanup (2026-12-12)
+
+Full `main` CI **`#48987701641`** on `4a2a6c4` (§500 board pivot) completed
+**5/5 SUCCESS**. Executed Cloud Lab run **`#48988094330`** on `main`
+(`4a2a6c4`, `task=student-benchmark`, `feature_mode=history`,
+`dagger_rounds=1`, `seeds=20261020,20261021`, `epochs=40`, `seed=20261212`)
+with `--checkpoint` per-tick parity enabled to evaluate whether the zero-tracker
+`history` student can match `history_flank` (`95/96`) on `NUCLEO-N657X0-Q`
+without a C flank tracker:
+
+- **Training & Dual Export (`train.rover_demo`, `feature_mode=history`, `dagger_rounds=1`):**
+  - Exported `rover_demo_v1`: **`261` inputs**, **`8,968 B` INT8 weights**,
+    **`1,536 B` arena**, `val_acc = 0.991`, `test_acc = 0.984`.
+- **Closed-Loop C11 Benchmark (`sim.student_benchmark --profiles all --checkpoint`, 96 held-out episodes):**
+
+  | Model / Run | Inputs | Weights (B) | Arena (B) | Val Acc | Test Acc | Success | Coll | T/O | Checked Ticks | INT8 Diff | Wire Diff | Max Prob Err | Action Diff |
+  | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+  | Frozen Rules (`a3c7e56`) | — | — | — | — | — | **94/96** | 0 | 2 | — | — | 0 | — | 0 |
+  | `history`, `dagger=0` (`#48948259165`) | 261 | 8,968 | 1,536 | 0.991 | 0.985 | **79/96** | 17 | 0 | unchecked | — | — | — | 0 |
+  | `history`, `dagger=1` (`#48988094330`) | 261 | 8,968 | 1,536 | 0.991 | 0.984 | **85/96** | 11 | 0 | 14,118 | 0 | 0 | `0.00e+00` | 0 |
+  | `history_flank`, `dagger=1` (`#48980245630`) | 269 | 9,416 | 1,536 | 0.990 | 0.987 | **95/96** | 1 | 0 | 14,573 | 0 | 0 | `0.00e+00` | 0 |
+
+  - `5/12` stress profiles passed `8/8` (`baseline`, `noise_elevated`,
+    `noise_extreme` beating rules `7/8`, `latency_elevated`,
+    `odom_heading_error`).
+  - Remaining `11` collisions occurred across `7` profiles:
+    `dropout_elevated` (`6/8`), `dropout_heavy` (`6/8`), `latency_extreme`
+    (`6/8`), `odom_pos_error` (`7/8`), `odom_delayed` (`7/8`),
+    `combined_moderate` (`6/8`), and `combined_harsh` (`7/8`).
+  - **Active per-tick parity across all 96 episodes:**
+    **`14,118` checked ticks**, **`int8_diff = 0`**, **`wire_diff = 0`**
+    (**`max_prob_err = 0.00e+00`**), **`action_diff = 0`**.
+  - Artifact uploaded: `student-benchmark-report` (`10,483 B`, artifact ID
+    `16623085341`).
+- **`NUCLEO-N657X0-Q` engineering takeaway:**
+  - Pure `history` + DAgger (`85/96`, zero extra runtime tracker state) is
+    sufficient for Phase 1 `NUCLEO-N657X0-Q` STLINK-V3EC VCP / NPU bring-up
+    without a physical ToF shield (`8/8` baseline).
+  - For Phase 2 physical `VL53L8CX` closed-loop deployment, `history_flank` +
+    DAgger (`95/96`, `1` collision) removes `10` of the `11` remaining
+    collisions for only `+448 B` INT8 weights (`0 B` extra arena), justifying a
+    compact zero-HAL C11 port of `RoverFlankTracker` when moving to real sensor
+    closed-loop testing.
+- **Cosmetic board-name cleanup:** Updated the final 4 remaining
+  `STM32N6570-DK` docstrings, CLI help text, and benchmark caption in
+  `interface/hil_bridge.py` and `sim/student_benchmark.py` to
+  `NUCLEO-N657X0-Q / STM32N6` (zero functional or protocol changes).
+- **Evidence limits:** Synthetic closed-loop simulator benchmark only; no
+  physical `NUCLEO-N657X0-Q` execution or ST Edge AI Core 4.0.1 run exists yet.
+  All qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

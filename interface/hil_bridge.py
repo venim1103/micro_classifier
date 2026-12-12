@@ -1,8 +1,8 @@
 """Host UART/USB HIL bridge and in-process C11 loopback transport (Slice 4c).
 
-Bridges 92-byte v0 State frames to an STM32N6570-DK serial/USB target or the
-compiled zero-HAL C11 `micro_classifier_hil.c` runner, returning decoded
-Decision frames with strict fail-closed timeout/CRC/sequence checks.
+Bridges 92-byte v0 State frames to a NUCLEO-N657X0-Q / STM32N6 serial/USB
+target or the compiled zero-HAL C11 `micro_classifier_hil.c` runner, returning
+decoded Decision frames with strict fail-closed timeout/CRC/sequence checks.
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ class HilExchangeResult:
 
 
 class SerialHilTransport:
-    """pyserial UART/USB transport for physical STM32N6570-DK HIL testing."""
+    """pyserial UART/USB transport for physical NUCLEO-N657X0-Q / STM32N6 HIL testing."""
 
     def __init__(
         self,
@@ -338,7 +338,10 @@ class HilSession:
 
 def _main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Probe an STM32N6570-DK UART/USB micro-classifier target with v0 State frames."
+        description=(
+            "Probe a NUCLEO-N657X0-Q / STM32N6 UART/USB micro-classifier target "
+            "with v0 State frames."
+        )
     )
     parser.add_argument("--port", required=True, help="Serial device path (e.g. /dev/ttyACM0)")
     parser.add_argument("--baud", type=int, default=115200)

@@ -1960,6 +1960,37 @@ and `tests/test_hil_bridge.py`:
   compilation remain blocked on user hardware/licence readiness. All
   qualification and command-admission flags remain `false`.
 
+## 495. Cloud Lab 12-Profile Demo Task #1 Student Benchmark (`#48912507239`) (2026-12-12)
+
+Added the opt-in `student-benchmark` `workflow_dispatch` task to
+`.github/workflows/lab.yml` (`c8bb659`) and executed Cloud Lab run
+**`#48912507239`** on `main` (`c8bb659`, `seeds=20261020,20261021`,
+`epochs=40`, `seed=20261212`):
+
+- **Training & Dual Export (`train.rover_demo`):**
+  - Exported `rover_demo_v1` with **`4,920 B` INT8 weights** (`< 32 KiB`
+    budget), **`1,536 B` arena**, static opset-13 QDQ ONNX trunk, and 100-byte
+    catalogue-1 student wire goldens.
+  - Offline calibrated accuracies: **`val_acc = 0.988`**, **`test_acc = 0.982`**.
+- **Closed-Loop C11 Benchmark (`sim.student_benchmark --profiles all`, 96 episodes):**
+  - Frozen `a3c7e56` C11 rules baseline: **`94/96` successes**, **`0` collisions**,
+    `2` timeouts (`noise_extreme` `corridor:20261021`, `combined_harsh`
+    `corridor:20261020`).
+  - Compiled C11 INT8 student (`rover_demo_v1`): **`60/96` successes**,
+    **`36` collisions**, **`0` timeouts**, **`0` host-action mismatches**
+    (`action_diff = 0`). Both `clear` (`24/24`) and `corridor` (`24/24`) passed
+    all 12 profiles; collisions occurred on `obstacle` and `slalom` episodes.
+  - Artifact uploaded: `student-benchmark-report` (`9,464 B`, artifact ID
+    `16590415455`).
+- **Evidence limits & analysis notes:** Synthetic simulator closed-loop
+  benchmark only; all qualification and command-admission flags remain
+  `false`. `[Hypothesis]` The single-frame stateless student (`1` ToF frame, no
+  flank memory) trails the 64-tick `RuleMemory` baseline on `obstacle`/`slalom`
+  when flank obstacles rotate outside the `±22.5°` FoV. Also note that
+  `sim.student_benchmark` CLI currently runs without passing `qmodel` (`int8_diff`
+  and `wire_diff` are not cross-checked against Python reference in CLI mode,
+  unlike `tests/test_rover_student_demo.py`).
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

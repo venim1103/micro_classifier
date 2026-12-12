@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§494 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§495 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -46,12 +46,15 @@ dynamic stack; full `main` CI `#48899258955` 5/5 PASS), **Slice 4a**
 (`e7badf3`, `catalogue_version == 1` permits `model_version >= 1`; `#48904491669`
 5/5 PASS), **Slice 4b** (`a01c8e3`, `train/rover_demo.py` +
 `sim/student_benchmark.py`: `< 16 KiB` INT8 rover student with `0`-LSB C11
-closed-loop parity; `#48907934825` 5/5 PASS), and **Slice 4c completion**
-(`firmware/micro_classifier_hil.{h,c}`: Cortex-M55 `.text` `800 B` / `312 B` max
-stack at `-O2`, `736 B` / `304 B` at `-Os`, `0` dynamic stack; QEMU `mps3-an547`
-`-O2`/`-Os` PASS; `interface/hil_bridge.py` + `tests/test_hil_bridge.py`;
-`#48908955332` 4/4 PASS, `1,320` fast tests). Historical checkpoints §§1-473 are
-indexed through the [REVIEW.md][review] Reading Map; do not append historical
+closed-loop parity; `#48907934825` 5/5 PASS), **Slice 4c completion**
+(`e9e9622`, `firmware/micro_classifier_hil.{h,c}`: Cortex-M55 `.text` `800 B` /
+`312 B` max stack at `-O2`, `736 B` / `304 B` at `-Os`, `0` dynamic stack; QEMU
+`mps3-an547` `-O2`/`-Os` PASS; `interface/hil_bridge.py` +
+`tests/test_hil_bridge.py`; `0ed6bf0` §15 quickstart; `#48910577312` 5/5 PASS,
+`6,837` tests), and **12-profile student benchmark** (`c8bb659`, `#48912507239`
+PASS: `4,920 B` weights, `1,536 B` arena, `0.988` val / `0.982` test acc,
+`60/96` student vs `94/96` rules). Historical checkpoints §§1-473 are indexed
+through the [REVIEW.md][review] Reading Map; do not append historical
 checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**
@@ -105,9 +108,9 @@ checkpoint logs here.
    and linked Cortex-M55 execution in QEMU `mps3-an547` (`-O2`/`-Os`), with
    path-filtered `tests/test_sim.py` on temporary branches and full runs on
    `main`/PRs. `lab.yml` provides opt-in `workflow_dispatch` tasks
-   (`rules-scorecard`, `rules-stress-matrix`, `m1a-export-probes`,
-   `c-build-audit`, `qemu-m55`, `full-pytest`). Full root gate remains
-   `python -m pytest -q && ruff check . && git diff --check`.
+   (`rules-scorecard`, `rules-stress-matrix`, `student-benchmark`,
+   `m1a-export-probes`, `c-build-audit`, `qemu-m55`, `full-pytest`). Full root
+   gate remains `python -m pytest -q && ruff check . && git diff --check`.
 
 Detailed milestones, failed checks, approvals and spent ledgers belong in
 [DESIGN.md][design] §12 and dated [REVIEW.md][review] sections, not here.

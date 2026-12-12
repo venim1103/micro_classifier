@@ -2186,6 +2186,50 @@ negative-guard tests in `tests/test_rover_student_demo.py` (committed at
   licence readiness. All qualification and command-admission flags remain
   `false`.
 
+## 500. Target Board Plan Update: Pivot Initial Hardware Bring-Up to `NUCLEO-N657X0-Q` (`MB1940`) (2026-12-12)
+
+Per user direction, updated the primary bring-up and M1b target board from
+`STM32N6570-DK` to **NUCLEO-N657X0-Q** (`MB1940`), retaining `STM32N6570-DK`
+only as an optional secondary target. Updated active design and onboarding docs
+(`DESIGN.md`, `docs/design/02-goals-boundaries-and-open-requirements.md`,
+`docs/design/08-deployment-budget-and-validation-gates.md`,
+`docs/design/12-implementation-milestones.md`,
+`docs/design/15-nucleo-n657x0-q-hil-quickstart.md` [renamed from
+`15-stm32n6570-dk-hil-quickstart.md`], `README.md`, and `AGENTS.md`); all
+historical review checkpoints (§§1–499) remain untouched.
+
+- **Verified hardware comparison (`NUCLEO-N657X0-Q` MB1940 / UM3417 vs. `STM32N6570-DK`):**
+  - **Identical MCU silicon:** `STM32N657X0H3Q` (VFBGA264), Arm Cortex-M55 with
+    Helium/MVE (up to 600 MHz nominal / 800 MHz overdrive), ST Neural-ART NPU
+    (up to 800 MHz nominal / 1 GHz overdrive), and **4.2 MB contiguous internal
+    SRAM** with **no internal user flash**.
+  - **External RAM:** `NUCLEO-N657X0-Q` has **no external PSRAM** (vs. 256-Mbit
+    Hexadeca-SPI PSRAM on `STM32N6570-DK`). This enforces our internal-SRAM-only
+    inference rule in hardware, and requires ensuring no ST Edge AI `.mpool` or
+    CubeN6 init code maps/accesses `0x90000000` (`XSPI1` RAM).
+  - **External NOR Flash:** `512-Mbit` Octo-SPI NOR flash on `XSPI2`
+    (`MX25UM51245G`, vs. `1-Gbit` on DK). Standalone cold boot still requires a
+    signed FSBL/app image (`STM32_SigningTool_CLI`) with `BOOT0=0, BOOT1=0`
+    (`JP1`/`JP2`) and the `NUCLEO-N657X0-Q` STM32CubeProgrammer external loader.
+  - **Power & Overdrive (`-Q` internal SMPS):** Nominal 600 MHz CPU / 800 MHz
+    NPU (`VDDCORE ~0.8 V`) is supported directly from STLINK-V3EC USB-C (`CN10`,
+    `5V_STLK`); overdrive power configuration differs from the DK's `PF4`
+    external-SMPS control and must follow UM3417.
+  - **Host HIL & Sensors:** Embedded `STLINK-V3EC` (`CN10`) provides a built-in
+    Virtual COM Port (`/dev/ttyACM0`) directly compatible with
+    `interface/hil_bridge.py` (`SerialHilTransport`), plus user USB-C (`CN8`).
+    No built-in LCD, camera module, or ToF sensor; physical `VL53L8CX`
+    expansion attaches later via ST Zio / ARDUINO Uno V3 or ST morpho headers
+    (3.3 V logic).
+- **Codebase impact:** **Zero functional changes required** in `firmware/`,
+  `train/`, `export/harness_export.py`, `export/st_compile.py`, QEMU
+  `mps3-an547`, or `interface/protocol.py`. Only non-functional board-name
+  docstrings/captions remain in `interface/hil_bridge.py` and
+  `sim/student_benchmark.py` (deferred for explicit user confirmation).
+- **Evidence limits:** Documentation and planning update only; no physical
+  `NUCLEO-N657X0-Q` board execution or ST Edge AI Core 4.0.1 run exists yet.
+  All qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

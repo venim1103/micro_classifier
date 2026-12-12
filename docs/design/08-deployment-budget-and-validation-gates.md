@@ -46,10 +46,17 @@ NPU. Measure latency distributions and, where the application needs one, a
 defensible worst-case deadline. NPU kernel time alone is not end-to-end
 decision latency.
 
-ST's NPU and CM55 validation projects target the STM32N6570-DK, so M1b starts
-there; its NPU validation example supports
-`USE_EXTERNAL_MEMORY_DEVICES=0` for an internal-only development check.
-Separately validate the intended production boot flow, including any permitted
-external flash, instead of confusing development loading with cold boot.
+Updated 2026-12-12 (REVIEW.md §500): M1b starts on the **NUCLEO-N657X0-Q**
+(`MB1940`, `STM32N657X0H3Q`), which has **no external PSRAM** (enforcing
+internal-SRAM-only inference in hardware) and a 512-Mbit Octo-SPI NOR flash
+on XSPI2 for signed cold boot. ST's legacy standalone NPU/CM55 validation
+projects target the `STM32N6570-DK` (and reference external RAM unless
+`USE_EXTERNAL_MEMORY_DEVICES=0` is set), so on the Nucleo board use either
+ST's STM32Cube AI Studio / NUCLEO-N657X0-Q validation flow (with an
+internal-SRAM-only `.mpool` excluding `0x90000000`) or our zero-HAL C11 HIL
+runner (`micro_classifier_hil.{h,c}` + `interface/hil_bridge.py`, §15).
+Separately validate the intended signed FSBL/LRUN production boot flow from
+XSPI2 external flash instead of confusing debugger-loaded SRAM runs with cold
+boot.
 
 [st-quant]: https://dev.st.com/edge-ai-docs/st-edge-ai-core/4.0.1/en/docs/user-manual/core-quantization.html

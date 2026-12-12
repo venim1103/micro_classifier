@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§499 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§500 (2026-12-10/12) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -102,7 +102,7 @@ checkpoint logs here.
      `<= 2 KiB` arena), and benchmark a 3-question rover student through
      unmodified C11 firmware against the frozen `a3c7e56` rules baseline
      (`tests/test_rover_student_demo.py`).
-   - **Slice 4c (STM32N6570-DK HIL Scaffold) — DONE (§494):** Zero-HAL firmware
+   - **Slice 4c (NUCLEO-N657X0-Q HIL Scaffold) — DONE (§494, updated §500):** Zero-HAL firmware
      framed packet runner (`micro_classifier_hil.{h,c}`) + `pyserial` host
      UART/USB bridge (`interface/hil_bridge.py`) with in-process C11 loopback,
      48-object Cortex-M55 build audit, and QEMU `mps3-an547` verification
@@ -112,8 +112,9 @@ checkpoint logs here.
      arithmetic/certificate audits unless they block a named harness/target
      gate. All qualification and command-admission flags remain `false`.
    - Keep user-side hardware/toolchain blockers explicit: ST Edge AI Core 4.0.1
-     licence/install (`/opt/st-tools`) and STM32N6570-DK board readiness for
-     M1a/M1b NPU & on-silicon validation.
+     licence/install (`/opt/st-tools`) and **NUCLEO-N657X0-Q** (`MB1940`) board
+     readiness for M1a/M1b NPU & on-silicon validation (§500; `STM32N6570-DK`
+     deferred as optional secondary target).
    - Keep teacher distillation (M3) deferred until a perceptual/semantic/vision
      task requires it; audit newer Oct–Dec 2026 candidates (`elephant-1`,
      `mammoth-1`, `pplx-decider-flash-v1.3`, `pplx-decider-v1.3`,

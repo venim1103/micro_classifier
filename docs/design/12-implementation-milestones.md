@@ -53,10 +53,10 @@ controller safety ownership is unchanged.
 **Parallel & deferred tracks (explicitly gated):**
 
 - **Hardware & ST toolchain (M1a/M1b, user-side):** Installing ST Edge AI Core
-  4.0.1 (`/opt/st-tools`) and bringing up an STM32N6570-DK board unblock real
-  Neural-ART NPU compilation and on-silicon HIL/timing measurements, but no
-  longer block Cortex-M55 CPU training, INT8 export, C11 inference, or QEMU
-  verification.
+  4.0.1 (`/opt/st-tools`) and bringing up a **NUCLEO-N657X0-Q** (`MB1940`)
+  board unblock real Neural-ART NPU compilation and on-silicon HIL/timing
+  measurements, but no longer block Cortex-M55 CPU training, INT8 export, C11
+  inference, or QEMU verification.
 - **Teacher distillation (M3, deferred until semantic/vision tasks require a teacher):**
   Demo Task #1 uses deterministic simulator oracle labels (`sim/navigation.py`),
   not LLM teachers. When adding perceptual/semantic/camera questions, retain
@@ -511,7 +511,7 @@ All broader gates stay unchanged.
 | --- | --- | --- |
 | M0: Scope | Module role and first frame (rover proposed), interface contract v0, sensor set, question bundle with a label source per question, simulator, rejection policy, confidence semantics, licensing gate, European-sourcing definition, board | Open product decisions resolved for the pilot; control tasks decomposed into atomic questions |
 | M1a: Compile-only proof, no board | ST Edge AI Core installed; minimal CNN/MLP export, INT8 QDQ, and NPU generation for both 1-D layouts, pooling and Gather placements, and one transformer block | Reports record epochs, software fallback, pool usage, and estimated cycles |
-| M1b: Board proof | STM32N6570-DK NPU validation with external memories disabled, golden vectors, timing at nominal and overdrive clocks, signed cold boot of a dummy model | Mapping and complete memory fit proven; target output comparison recorded |
+| M1b: Board proof | NUCLEO-N657X0-Q (`MB1940`, internal-SRAM-only, no external PSRAM) CPU HIL + NPU validation, golden vectors, timing at nominal clocks (and overdrive if configured per UM3417), signed cold boot from XSPI2 Octo-SPI NOR flash | Mapping and complete memory fit proven; target output comparison recorded |
 | M2: Task-quality proof | Reviewed evaluation set, representative simulated and real pilot data, deterministic and supervised baselines | Bounded task has measurable value against simpler alternatives |
 | M3: Distillation proof | Teacher bake-off on reviewed robot states (d3-flash in INT8 and d3-mini in BF16 on the 12 GB GPU; d3 in INT8 on two RTX 3090s when available), genuine cached teacher distributions, controlled student comparison, one closed-loop data round in simulation | Teacher supervision improves the chosen task or has a documented reason to retain it |
 | M4: Quantized validation | PTQ/QAT decision, target parity, calibration, locked test, closed-loop scenario suite | Agreed quality, rejection, memory, timing, and energy gates met |
@@ -608,12 +608,20 @@ the known transformer expected failure; lint/format and editor checks pass.
 Mocks are not vendor compatibility or compilation evidence. ST tools and
 Task 14's actual M1a exit remain blocked.
 
-Start M1b on the [STM32N6570-DK][st-dk]: ST's NPU and CM55 validation projects
-and its runtime-loadable model environment target that board. The discovery kit
-includes external flash and PSRAM, so verify that examples are not silently
-relying on them during the internal-memory milestone. The
-[NUCLEO-N657X0-Q][st-nucleo] remains a suitable compact prototype once the
-validation tooling is ported.
+**Updated 2026-12-12 (REVIEW.md §500):** Start M1b on the
+[NUCLEO-N657X0-Q][st-nucleo] (`MB1940`, `STM32N657X0H3Q`). It uses the same
+`STM32N657X0H3Q` silicon (Cortex-M55 + Neural-ART NPU + 4.2 MB contiguous
+SRAM) as the Discovery Kit, includes 512-Mbit Octo-SPI NOR flash on XSPI2 for
+cold boot, and has **no external PSRAM**, matching the internal-memory-only
+inference constraint by construction. Note that ST's legacy standalone DK
+validation applications (`Projects/STM32N6570-DK/Applications/`) assume the
+[STM32N6570-DK][st-dk] BSP and external RAM unless disabled, so on the Nucleo
+board start with our zero-HAL C11 HIL runner (§15) over STLINK-V3EC VCP and
+pair it with `stedgeai` `profile-internal-memories-only--default` (ensuring no
+`.mpool` entry targets absent `0x90000000` PSRAM) or ST's NUCLEO-N657X0-Q
+STM32Cube AI Studio validation flow. The [STM32N6570-DK][st-dk] remains an
+optional secondary target if on-board LCD/camera/PSRAM evaluation is needed
+later.
 
 Stop or revisit the design if a simpler rules-based model already solves the
 task, the small student cannot meet reviewed task quality, or required CPU

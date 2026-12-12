@@ -57,7 +57,7 @@ Read the relevant chapter and newest checkpoint, not the entire archive.
 - [12. Implementation Milestones][chapter-design-14]
 - [13. Evidence and Limitations][chapter-design-15]
 - [14. Generic STM32 Cortex-M55 Classifier Harness Technical Specification (Slices 1–3)][chapter-design-16]
-- [15. STM32N6570-DK Bring-Up & HIL Quickstart][chapter-design-17]
+- [15. NUCLEO-N657X0-Q Bring-Up & HIL Quickstart][chapter-design-17]
 ## 1. Decision Summary
 
 **Active harness direction (2026-12-11):** the user confirmed that the primary
@@ -137,7 +137,7 @@ options instead of implying general Jev or Vela compatibility.
 [chapter-design-14]: docs/design/12-implementation-milestones.md
 [chapter-design-15]: docs/design/13-evidence-and-limitations.md
 [chapter-design-16]: docs/design/14-stm32-classifier-harness-spec.md
-[chapter-design-17]: docs/design/15-stm32n6570-dk-hil-quickstart.md
+[chapter-design-17]: docs/design/15-nucleo-n657x0-q-hil-quickstart.md
 [native-tof-wall-design]: docs/design/07-data-and-distillation-design-02.md#native-tof-wall-computation-prerequisites-2026-11-10
 [native-tof-cylinder-design]: docs/design/07-data-and-distillation-design-05.md#native-tof-cylinder-computation-prerequisites-2026-11-10
 [native-tof-ray-design]: docs/design/07-data-and-distillation-design-01.md#native-tof-ray-generation-prerequisites-2026-11-11

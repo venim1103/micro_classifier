@@ -147,17 +147,24 @@ may contain a subset or none for diagnostics; **its selections are not usable
 recommendations**. Full decisions are **128 bytes**; empty rejection/fault
 frames are 36 bytes. Golden model ID 1 is synthetic, not an installed model.
 
-#### Active Rules Catalogue 1 (Approved, 2026-10-20)
+#### Active Three-Question Catalogue 1 (Approved 2026-10-20; Student IDs Unlocked 2026-12-12)
 
 The user approved the three-question contract milestone and the rules-first
-pilot direction. Catalogue 1 contains only IDs 1-3 with the same types, options,
-confidence and ordering above. `OK` requires mask `0x7`. Every status requires
-model version **0**, explicitly identifying no trained model; the pair
-`(catalogue_version=1, model_version=0)` denotes the rules path. No fictitious
-model ID or five-option mode distribution is needed. Rejections/faults permit
-subsets or no answers, but never mode or a nonzero model version. Their answers
-remain unusable recommendations. This tuple declares provenance, not algorithm
-attestation, calibrated probabilities or safety qualification.
+pilot direction, followed by Slice 4a unlocking trained student IDs on the same
+100-byte wire contract. Catalogue 1 contains only IDs 1-3 with the same types,
+options, confidence and ordering above. `OK` requires mask `0x7`. Producer
+identity distinguishes deterministic rules from trained students on the same
+three-question catalogue:
+
+- `(catalogue_version=1, model_version=0)` denotes the deterministic rules path
+  (`MC_V0_RULES_MODEL_VERSION = 0`, no trained model).
+- `(catalogue_version=1, model_version in 1..65535)` denotes a trained
+  three-question student module (`Slice 4a`, verified on `#48902229155`).
+
+No five-option mode distribution is permitted on catalogue 1. Rejections/faults
+permit subsets or no answers, but never mode. Their answers remain unusable
+recommendations. This tuple declares provenance, not algorithm attestation,
+calibrated probabilities or safety qualification.
 
 Python `Decision` defaults to catalogue 1 and `FAULT`, not `OK`. In the
 [registry][wire-python], `RULES_QUESTIONS` is the active catalogue and

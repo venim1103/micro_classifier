@@ -1787,6 +1787,51 @@ Implemented **Slice 3** of the generic STM32 Cortex-M55 classifier harness
   compilation, or physical STM32N6570-DK board measurement exists yet. All
   qualification and command-admission flags remain `false`.
 
+## 492. Slice 4a Implemented: Three-Question Catalogue 1 Student `model_version >= 1` Wire Contract (2026-12-12)
+
+Full `main` CI (`#48899258955` on `78546cf`, Slice 3) passed all 5 jobs.
+Implemented **Slice 4a** (`DESIGN.md` §14.1 compatibility gate) symmetrically
+across Python, C11 firmware, exporter, and Cortex-M55 QEMU checks:
+
+- **Symmetric wire contract update (`interface/protocol.py`,
+  `firmware/micro_classifier_codec.c`):**
+  - Removed the `model_version != 0` rejection on `catalogue_version == 1`
+    (`MC_V0_RULES_CATALOGUE_VERSION`).
+  - `(catalogue_version=1, model_version=0)` remains reserved for deterministic
+    rules (`micro_classifier_rules.c` / `sim/rules.py` untouched);
+    `(catalogue_version=1, model_version in 1..65535)` now encodes and decodes
+    trained 3-question student modules on the existing 100-byte CRC32 frame
+    (`answer_mask == 7` required on `OK`, `mode` question 4 still rejected
+    atomically).
+  - Existing host consumers (`sim/rules.py:host_action()`,
+    `firmware/micro_classifier_rules.c:mc_v0_rules_host_action()`) require zero
+    edits because they already gate on `catalogue_version == 1` and
+    `answer_mask == 7`.
+- **Exporter & test updates (`export/harness_export.py`,
+  `tests/test_interface.py`, `tests/test_harness_export.py`,
+  `firmware/qemu/test_m55_runner.c`,
+  `docs/design/02-goals-boundaries-and-open-requirements.md`):**
+  - Enabled 100-byte CRC32 `wire_frame_hex` golden generation for 3-question
+    `catalogue_version == 1, model_version >= 1` students in
+    `_maybe_encode_wire_frame()`.
+  - Updated the 4 catalogue-1 contract assertions in `tests/test_interface.py`
+    (explicitly user-approved) and added 100-byte `model_version == 1`
+    encode/decode verification to `tests/test_harness_export.py` and
+    `firmware/qemu/test_m55_runner.c`.
+- **Verification (`#48902229155` on `mcp-ci-test` @ `09b1aa3`, 4/4 active jobs
+  PASS):**
+  - `Lint, C/Arm & Fast Core Tests`: Ruff & `git diff --check` clean; **1,313
+    passed, 1 expected QDQ xfail** in `352.05 s`.
+  - `C Static Analysis & Cortex-M55 Build Audit`: GCC `-fanalyzer`, Clang C11,
+    42 objects (`-O0`/`-O2`/`-Os`), zero unbounded dynamic stack.
+  - `Cortex-M55 Linked Execution (QEMU mps3-an547)`:
+    - `-O2` ELF: `46,504 B` text / `296 B` data / `16,408 B` bss — `ALL CHECKS PASSED`.
+    - `-Os` ELF: `43,752 B` text / `296 B` data / `16,408 B` bss — `ALL CHECKS PASSED`.
+- **Evidence limits:** Wire-contract and synthetic export/QEMU checks only — no
+  trained Demo Task #1 rover student (Slice 4b), UART/USB HIL runner (Slice 4c),
+  ST Edge AI Core 4.0.1 compilation, or STM32N6570-DK board measurement exists
+  yet. All qualification and command-admission flags remain `false`.
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

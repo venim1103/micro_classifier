@@ -184,8 +184,23 @@ static void test_codec_and_golden(void) {
     mc_v0_decision decoded_rules = {0};
     check(mc_v0_decode_decision(encoded, written, &decoded_rules) == MC_V0_DECODE_OK &&
               decoded_rules.catalogue_version == MC_V0_RULES_CATALOGUE_VERSION &&
+              decoded_rules.model_version == MC_V0_RULES_MODEL_VERSION &&
               decoded_rules.answer_mask == MC_V0_RULES_ANSWER_MASK,
           "decode_rules_cat1_100b");
+
+    /* Active catalogue 1 trained student (3-question, model_version >= 1, 100 bytes) */
+    mc_v0_decision student_cat1 = rules;
+    student_cat1.model_version = 1u;
+    check(mc_v0_encode_decision(&student_cat1, encoded, sizeof(encoded), &written) ==
+                  MC_V0_ENCODE_OK &&
+              written == 100u,
+          "encode_student_cat1_100b");
+    mc_v0_decision decoded_student = {0};
+    check(mc_v0_decode_decision(encoded, written, &decoded_student) == MC_V0_DECODE_OK &&
+              decoded_student.catalogue_version == MC_V0_RULES_CATALOGUE_VERSION &&
+              decoded_student.model_version == 1u &&
+              decoded_student.answer_mask == MC_V0_RULES_ANSWER_MASK,
+          "decode_student_cat1_100b");
 }
 
 static void test_codec_negative_and_boundaries(void) {

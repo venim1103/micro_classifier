@@ -190,23 +190,33 @@ def test_rules_catalogue_complete_ok_without_a_model():
         {"answers": full_decision().answers},
         {"answers": full_decision().answers[:2]},
         {"answers": ()},
-        {"model_version": 1},
         {"catalogue_version": 2},
     ],
 )
-def test_rules_catalogue_rejects_incomplete_mode_and_model_claims(changes):
+def test_rules_catalogue_rejects_incomplete_mode_and_invalid_catalogue(changes):
     with pytest.raises(ProtocolError):
         encode_decision(replace(rules_decision(), **changes))
 
 
 @pytest.mark.parametrize("status", list(Status)[1:])
-def test_rules_catalogue_rejections_allow_subsets_but_not_models_or_mode(status):
+@pytest.mark.parametrize("model", [0, 1])
+def test_rules_catalogue_rejections_allow_subsets_and_student_ids_not_mode(
+    status, model
+):
     for answers in ((), rules_decision().answers[:1], rules_decision().answers):
-        decision = replace(rules_decision(), status=status, answers=answers)
+        decision = replace(
+            rules_decision(), status=status, model_version=model, answers=answers
+        )
         assert decode_decision(encode_decision(decision)) == decision
-    for changes in ({"model_version": 1}, {"answers": full_decision().answers}):
-        with pytest.raises(ProtocolError):
-            encode_decision(replace(rules_decision(), status=status, **changes))
+    with pytest.raises(ProtocolError):
+        encode_decision(
+            replace(
+                rules_decision(),
+                status=status,
+                model_version=model,
+                answers=full_decision().answers,
+            )
+        )
 
 
 @pytest.mark.parametrize("status", list(Status))
@@ -255,21 +265,58 @@ def test_c_rules_catalogue_masks_and_streams(c_codec, status, mask):
 
 @pytest.mark.parametrize("status", list(Status))
 @pytest.mark.parametrize("model", [1, 65535])
-def test_c_rules_catalogue_rejects_model_claim_without_writes(c_codec, status, model):
+def test_c_catalogue1_supports_student_model_versions_and_rejects_mode(
+    c_codec, status, model
+):
     packet = replace(rules_decision(), status=status, model_version=model)
+    frame = encode_decision(packet)
+    assert len(frame) == 100
+    assert decode_decision(frame) == packet
     source = c_decision_from_python(packet)
-    before = bytes(source)
     target = (ctypes.c_uint8 * 128)(*([0xA5] * 128))
     written = ctypes.c_size_t(999)
     assert (
         c_codec.mc_v0_encode_decision(
             ctypes.byref(source), target, len(target), ctypes.byref(written)
         )
+        == 0
+    )
+    assert written.value == 100
+    assert bytes(target[:100]) == frame
+    assert bytes(target[100:]) == b"\xa5" * 28
+    decoded = CDecision()
+    assert (
+        c_codec.mc_v0_decode_decision(
+            c_buffer(frame), len(frame), ctypes.byref(decoded)
+        )
+        == 0
+    )
+    assert decoded.catalogue_version == 1
+    assert decoded.model_version == model
+    assert c_encoded_frame(c_codec, decoded) == frame
+
+    bad_mode = replace(
+        rules_decision(),
+        status=status,
+        model_version=model,
+        answers=full_decision().answers,
+    )
+    bad_source = c_decision_from_python(bad_mode)
+    before = bytes(bad_source)
+    bad_target = (ctypes.c_uint8 * 128)(*([0xA5] * 128))
+    bad_written = ctypes.c_size_t(999)
+    assert (
+        c_codec.mc_v0_encode_decision(
+            ctypes.byref(bad_source),
+            bad_target,
+            len(bad_target),
+            ctypes.byref(bad_written),
+        )
         != 0
     )
-    assert bytes(source) == before
-    assert bytes(target) == b"\xa5" * 128
-    assert written.value == 999
+    assert bytes(bad_source) == before
+    assert bytes(bad_target) == b"\xa5" * 128
+    assert bad_written.value == 999
 
 
 def test_rules_catalogue_idle_recovery_and_legacy_identity(c_codec):
@@ -296,7 +343,7 @@ def test_rules_catalogue_idle_recovery_and_legacy_identity(c_codec):
     )
 
 
-@pytest.mark.parametrize("offset,value", [(26, 1), (28, 2), (30, 15)])
+@pytest.mark.parametrize("offset,value", [(24, 6), (28, 2), (30, 15)])
 def test_rules_catalogue_crc_valid_faults_preserve_c_outputs(c_codec, offset, value):
     frame = bytearray(encode_decision(rules_decision()))
     struct.pack_into("<H", frame, offset, value)

@@ -273,7 +273,6 @@ static int valid_answer(const mc_v0_answer *answer) {
 static int valid_decision_prefix(const mc_v0_decision *decision) {
     if (decision->catalogue_version == MC_V0_RULES_CATALOGUE_VERSION) {
         return decision->status <= MC_V0_STATUS_FAULT &&
-               decision->model_version == MC_V0_RULES_MODEL_VERSION &&
                (decision->answer_mask & ~MC_V0_RULES_ANSWER_MASK) == 0 &&
                (decision->status != MC_V0_STATUS_OK ||
                 decision->answer_mask == MC_V0_RULES_ANSWER_MASK);

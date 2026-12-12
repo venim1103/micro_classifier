@@ -24,8 +24,6 @@ from interface.protocol import (
     CATALOGUE_VERSION,
     CATALOGUES,
     QUESTIONS,
-    RULES_CATALOGUE_VERSION,
-    RULES_MODEL_VERSION,
     Answer,
     Decision,
     Status,
@@ -976,8 +974,6 @@ def _maybe_encode_wire_frame(
     """Encode a protocol v0 decision frame when head catalogue & model_version are wire-valid."""
     cat = qmodel.catalogue_version
     if cat not in CATALOGUES:
-        return None
-    if cat == RULES_CATALOGUE_VERSION and qmodel.model_version != RULES_MODEL_VERSION:
         return None
     if cat == CATALOGUE_VERSION and qmodel.model_version == 0:
         return None

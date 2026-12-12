@@ -266,6 +266,16 @@ def test_conv2d_mlp_dual_branch_and_depthwise_export_parity(tmp_path):
         assert h_info["argmax_agreement"] >= 0.90, f"low agreement on {head_name}"
         assert h_info["probability_error"]["mean_abs_error"] < 0.05
 
+    # Verify 3-question student on catalogue_version=1 emits 100-byte CRC32 wire frames
+    for sample in conv_golden["samples"]:
+        assert sample["wire_frame_hex"] is not None
+        wire = bytes.fromhex(sample["wire_frame_hex"])
+        assert len(wire) == 100
+        decoded = decode_decision(wire)
+        assert decoded.catalogue_version == 1
+        assert decoded.model_version == 1
+        assert len(decoded.answers) == 3
+
     # Check concat-domain consistency in QuantizedModel directly
     qmodel = quantize_student(train_res.folded_model, cal_x)
     sp_last = qmodel.layers[qmodel.spatial_layer_count - 1]

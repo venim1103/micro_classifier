@@ -313,11 +313,6 @@ def validate_decision(decision):
     if decision.catalogue_version not in CATALOGUES:
         raise ProtocolError("unsupported catalogue version")
     questions = CATALOGUES[decision.catalogue_version]
-    if (
-        decision.catalogue_version == RULES_CATALOGUE_VERSION
-        and decision.model_version != RULES_MODEL_VERSION
-    ):
-        raise ProtocolError("rules catalogue requires model version zero (no model)")
     identifiers = []
     for answer in decision.answers:
         validate_answer(answer)

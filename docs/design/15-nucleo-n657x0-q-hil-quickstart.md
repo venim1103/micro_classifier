@@ -46,6 +46,7 @@ project (zero HAL, zero heap, zero dynamic stack):
 - `firmware/micro_classifier_heads.c`
 - `firmware/micro_classifier_nn.c`
 - `firmware/micro_classifier_hil.c`
+- `firmware/micro_classifier_rules.c` *(Phase 2 `history_flank` only — provides `mc_v0_rules_pack_history_flank()`; link with `-ffunction-sections -fdata-sections -Wl,--gc-sections` so unused heuristic rules symbols are stripped)*
 - `/tmp/rover_demo_bundle/export/rover_demo_v1_weights.c` (provides `rover_demo_v1_model_desc`)
 - Include paths: `-Ifirmware/include -I/tmp/rover_demo_bundle/export`
 
@@ -142,6 +143,66 @@ Integration rules:
   deepest NN/heads chain excluding `libm`).
 - Leading link noise is resynchronized by `mc_v0_stream_feed()`; echoed
   `Decision` frames on RX are ignored automatically.
+
+#### Phase 2 Upgrade — Standalone 269-Input `history_flank` on `NUCLEO-N657X0-Q`
+
+When deploying the `95/96` `history_flank` bundle (`9,416 B` INT8 weights,
+`1,536 B` arena, `c6feed3`) with a local `VL53L8CX` shield, add
+`firmware/micro_classifier_rules.c`, size `g_inputs` to
+`MC_V0_ROVER_HISTORY_FLANK_INPUTS` (`269`), keep caller-owned
+`mc_v0_rules_memory` (`656 B` static RAM), and pack features via
+`mc_v0_rules_pack_history_flank()` (measured Cortex-M55 `-Os`: `760 B` / `592 B`
+static stack in `mc_v0_rules_flank_update` + `712 B` / `80 B` stack in
+`mc_v0_rules_pack_history_flank`, `0` dynamic stack):
+
+```c
+#include "micro_classifier_hil.h"
+#include "micro_classifier_rules.h"
+#include "rover_demo_v1_weights.h" /* exported with --feature-mode history_flank */
+
+static float              g_inputs_hf[MC_V0_ROVER_HISTORY_FLANK_INPUTS];
+static mc_v0_rules_config g_rules_cfg;
+static mc_v0_rules_settings g_rules_set;
+static mc_v0_rules_memory g_flank_mem;   /* 656 B static RAM; 0 B heap */
+static mc_v0_rules_input  g_rules_in;    /* caller-owned ToF + 8-tick ring */
+
+/* Call once during init (and on episode reset / sensor fault recovery). */
+static void app_flank_init(void) {
+    mc_v0_rules_config_default(&g_rules_cfg);
+    mc_v0_rules_settings_default(&g_rules_set);
+    mc_v0_rules_memory_reset(&g_flank_mem);
+}
+
+static uint16_t board_build_history_flank(const void *ctx,
+                                          const mc_v0_state *state,
+                                          float *inputs_out,
+                                          size_t input_count) {
+    (void)ctx;
+    if (input_count != MC_V0_ROVER_HISTORY_FLANK_INPUTS ||
+        (state->validity & 7u) != 7u) {
+        return MC_V0_STATUS_REJECT_OUT_OF_DOMAIN;
+    }
+    /* TODO(board): populate g_rules_in.{tick,time_s,tof_sample_tick,
+     * has_tof_sample_tick,tof_age_s,ego_sample_tick,ego_age_s,tof_m,tof_valid}
+     * and the 8-tick history ring from local VL53L8CX + state; return
+     * MC_V0_STATUS_REJECT_STALE_INPUT if ToF or ego age exceeds budget. */
+    g_rules_in.ego[0] = state->velocity_m_s[0];
+    g_rules_in.ego[1] = state->angular_velocity_rad_s[2];
+    g_rules_in.ego[2] = state->goal_m[0];
+    g_rules_in.ego[3] = state->goal_m[1];
+    g_rules_in.goal_body_m[0] = state->goal_m[0];
+    g_rules_in.goal_body_m[1] = state->goal_m[1];
+
+    if (mc_v0_rules_pack_history_flank(&g_rules_in, &g_rules_cfg, &g_rules_set,
+                                       &g_flank_mem, inputs_out,
+                                       input_count) != MC_V0_RULES_OK) {
+        return MC_V0_STATUS_FAULT;
+    }
+    return MC_V0_STATUS_OK;
+}
+/* In app_hil_init(): call app_flank_init(), set .feature_fn = board_build_history_flank,
+ * .input_buf = g_inputs_hf, and .input_cap = MC_V0_ROVER_HISTORY_FLANK_INPUTS. */
+```
 
 ---
 

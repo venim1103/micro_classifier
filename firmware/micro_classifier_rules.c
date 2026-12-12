@@ -32,6 +32,10 @@ static const double k_step_cap = 0.05;
 static const double k_memory_max_range_m = 1.6;
 static const double k_memory_min_x_m = -0.60;
 static const double k_memory_merge_dist_sq = 0.08 * 0.08;
+static const double k_flank_front_rad = 55.0 * (3.14159265358979323846 / 180.0);
+static const double k_flank_mid_rad = 95.0 * (3.14159265358979323846 / 180.0);
+static const double k_flank_rear_rad = 160.0 * (3.14159265358979323846 / 180.0);
+static const double k_flank_hull_min_x_m = -0.40;
 
 typedef struct {
     double cos_a[MC_V0_RULES_GRID_SIDE];
@@ -72,6 +76,16 @@ static int is_close_val(double a, double b, double rel_tol, double abs_tol) {
 }
 
 static double clamp_val(double value, double low, double high) {
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
+}
+
+static float clamp_f32(float value, float low, float high) {
     if (value < low) {
         return low;
     }
@@ -1424,5 +1438,209 @@ mc_v0_result mc_v0_rules_host_action(const uint8_t *state_frame,
     output->speed_m_s = speed;
     output->turn_rate_rad_s = turn;
     output->admitted = 1u;
+    return MC_V0_RULES_OK;
+}
+
+static void flank_accumulate(float summary[MC_V0_FLANK_BINS],
+                             double px, double py,
+                             double max_mem_range, double radius) {
+    double dist = hypot(px, py);
+    if (!isfinite(dist) || dist >= max_mem_range) {
+        return;
+    }
+    double brg = atan2(py, px);
+    double abs_brg = fabs(brg);
+    if (!isfinite(abs_brg) || abs_brg > k_flank_rear_rad || py == 0.0) {
+        return;
+    }
+    size_t side_offset = (py > 0.0) ? 0u : 4u;
+    float closeness = (float)clamp_val(1.0 - dist / max_mem_range, 0.0, 1.0);
+    size_t b_idx = side_offset + ((abs_brg <= k_flank_front_rad)
+                                      ? 0u
+                                      : ((abs_brg <= k_flank_mid_rad) ? 1u : 2u));
+    if (closeness > summary[b_idx]) {
+        summary[b_idx] = closeness;
+    }
+    if (px >= k_flank_hull_min_x_m) {
+        float hull_closeness = (float)clamp_val(1.0 - (dist - radius), 0.0, 1.0);
+        size_t h_idx = side_offset + 3u;
+        if (hull_closeness > summary[h_idx]) {
+            summary[h_idx] = hull_closeness;
+        }
+    }
+}
+
+mc_v0_result mc_v0_rules_flank_update(const mc_v0_rules_input *input,
+                                      const mc_v0_rules_config *config,
+                                      const mc_v0_rules_settings *settings,
+                                      mc_v0_rules_memory *memory,
+                                      float *summary_out) {
+    if (input == NULL || memory == NULL || summary_out == NULL ||
+        !valid_config(config) || !valid_settings(settings) ||
+        input->has_tof_sample_tick > 1u || input->has_history > 1u ||
+        input->ego_sample_tick > input->tick ||
+        (input->has_tof_sample_tick && input->tof_sample_tick > input->tick)) {
+        return MC_V0_ERROR_ARGUMENT;
+    }
+    for (size_t i = 0u; i < MC_V0_FLANK_BINS; ++i) {
+        summary_out[i] = 0.0f;
+    }
+    if (!config->has_tof_mount_height ||
+        settings->floor_band_m >= config->tof_mount_height) {
+        return MC_V0_RULES_OK;
+    }
+    for (size_t k = 0u; k < 4u; ++k) {
+        if (!isfinite(input->ego[k])) {
+            return MC_V0_RULES_OK;
+        }
+    }
+
+    ray_lut lut;
+    build_ray_lut(config, &lut);
+
+    obstacle_ctx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+
+    for (size_t row = 0u; row < MC_V0_RULES_GRID_SIDE; ++row) {
+        for (size_t col = 0u; col < MC_V0_RULES_GRID_SIDE; ++col) {
+            size_t cell = row * MC_V0_RULES_GRID_SIDE + col;
+            if (!input->tof_valid[cell] || !isfinite(input->tof_m[cell])) {
+                continue;
+            }
+            double rng = (double)input->tof_m[cell];
+            if (rng <= 0.0 || rng >= config->max_range) {
+                continue;
+            }
+            double drx = 0.0;
+            double dry = 0.0;
+            double drz = 0.0;
+            ray_direction(&lut, row, col, &drx, &dry, &drz);
+            double height = config->tof_mount_height + rng * drz;
+            if (height > ray_floor_band(drz, config, settings)) {
+                ctx.current_obs_mask |= (UINT64_C(1) << cell);
+            }
+        }
+    }
+
+    if (input->has_tof_sample_tick) {
+        init_blindspot_history(input, config, settings, &lut, &ctx);
+    }
+
+    uint32_t ref_tick = (settings->register_motion || !input->has_tof_sample_tick)
+                            ? input->tick
+                            : input->tof_sample_tick;
+    memory_prepare(memory, input, config, ref_tick);
+
+    double max_mem_range = fmin(config->max_range, k_memory_max_range_m);
+    if (max_mem_range <= 0.0) {
+        return MC_V0_RULES_OK;
+    }
+
+    for (uint32_t i = 0u; i < memory->count; ++i) {
+        flank_accumulate(summary_out, memory->x[i], memory->y[i],
+                         max_mem_range, config->radius);
+    }
+
+    uint32_t n = config->history_ticks;
+    uint32_t limit = (n > 0u && n <= MC_V0_RULES_HISTORY_TICKS) ? (n - 1u) : 0u;
+    for (uint32_t slot = 0u; slot < limit; ++slot) {
+        uint64_t hmask = ctx.blindspot_mask[slot];
+        if (hmask == 0u) {
+            continue;
+        }
+        uint8_t cap = ctx.capture_slot[slot];
+        if (cap >= MC_V0_RULES_HISTORY_SLOTS) {
+            continue;
+        }
+        while (hmask != 0u) {
+            size_t cell = pop_lsb_cell(&hmask);
+            double ox = 0.0;
+            double oy = 0.0;
+            cell_to_xy(&lut, cell, input->history_tof_m[slot][cell], &ox, &oy);
+            transform_2d(ox, oy, ctx.rel_x[cap], ctx.rel_y[cap],
+                         ctx.rel_cos[cap], ctx.rel_sin[cap], &ox, &oy);
+            flank_accumulate(summary_out, ox, oy, max_mem_range, config->radius);
+        }
+    }
+
+    memory_ingest(memory, input, config, ref_tick, &lut, &ctx);
+    return MC_V0_RULES_OK;
+}
+
+mc_v0_result mc_v0_rules_pack_history_flank(const mc_v0_rules_input *input,
+                                            const mc_v0_rules_config *config,
+                                            const mc_v0_rules_settings *settings,
+                                            mc_v0_rules_memory *memory,
+                                            float *inputs_out,
+                                            size_t input_cap) {
+    if (input == NULL || memory == NULL || inputs_out == NULL ||
+        !valid_config(config) || !valid_settings(settings) ||
+        input->has_tof_sample_tick > 1u || input->has_history > 1u ||
+        input->ego_sample_tick > input->tick ||
+        (input->has_tof_sample_tick && input->tof_sample_tick > input->tick)) {
+        return MC_V0_ERROR_ARGUMENT;
+    }
+    if (input_cap < MC_V0_ROVER_HISTORY_FLANK_INPUTS) {
+        return MC_V0_ERROR_LENGTH;
+    }
+    for (size_t k = 0u; k < 4u; ++k) {
+        if (!isfinite(input->ego[k])) {
+            return MC_V0_ERROR_DECISION;
+        }
+    }
+    if (!isfinite(input->tof_age_s)) {
+        return MC_V0_ERROR_DECISION;
+    }
+
+    float flank_bins[MC_V0_FLANK_BINS];
+    mc_v0_result rc = mc_v0_rules_flank_update(input, config, settings, memory, flank_bins);
+    if (rc != MC_V0_RULES_OK) {
+        return rc;
+    }
+
+    float max_range_f = (float)config->max_range;
+    for (size_t cell = 0u; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
+        int vf = (input->tof_valid[cell] != 0u && isfinite(input->tof_m[cell]));
+        inputs_out[cell] = vf ? clamp_f32(input->tof_m[cell] / max_range_f, 0.0f, 1.0f) : 0.0f;
+        inputs_out[64u + cell] = vf ? 1.0f : 0.0f;
+    }
+
+    uint32_t prior_slot = MC_V0_RULES_HISTORY_TICKS;
+    if (input->has_history && input->history_count >= 2u &&
+        input->history_count <= MC_V0_RULES_HISTORY_TICKS) {
+        uint32_t prior_limit = input->history_count - 1u;
+        for (uint32_t slot = 0u; slot < prior_limit; ++slot) {
+            if (input->history_valid[slot] != 0u) {
+                prior_slot = slot;
+                break;
+            }
+        }
+    }
+
+    for (size_t cell = 0u; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
+        int cur_vf = (inputs_out[64u + cell] != 0.0f);
+        float cur_n = inputs_out[cell];
+        int prev_vf = cur_vf;
+        float prev_n = cur_n;
+        if (prior_slot < MC_V0_RULES_HISTORY_TICKS) {
+            prev_vf = (input->history_tof_valid[prior_slot][cell] != 0u &&
+                       isfinite(input->history_tof_m[prior_slot][cell]));
+            prev_n = prev_vf
+                         ? clamp_f32(input->history_tof_m[prior_slot][cell] / max_range_f,
+                                     0.0f, 1.0f)
+                         : 0.0f;
+        }
+        inputs_out[128u + cell] = prev_n;
+        inputs_out[192u + cell] =
+            (cur_vf && prev_vf) ? clamp_f32(cur_n - prev_n, -1.0f, 1.0f) : 0.0f;
+    }
+
+    for (size_t k = 0u; k < 4u; ++k) {
+        inputs_out[256u + k] = input->ego[k];
+    }
+    inputs_out[260u] = (float)clamp_val(input->tof_age_s / 0.5, 0.0, 1.0);
+    for (size_t i = 0u; i < MC_V0_FLANK_BINS; ++i) {
+        inputs_out[261u + i] = flank_bins[i];
+    }
     return MC_V0_RULES_OK;
 }

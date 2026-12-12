@@ -10,6 +10,8 @@
 #define MC_V0_RULES_HISTORY_TICKS MC_V0_STATE_HISTORY_TICKS
 #define MC_V0_RULES_MEMORY_CAPACITY UINT32_C(32)
 #define MC_V0_RULES_MEMORY_TTL_TICKS UINT32_C(64)
+#define MC_V0_FLANK_BINS UINT32_C(8)
+#define MC_V0_ROVER_HISTORY_FLANK_INPUTS UINT32_C(269)
 
 typedef struct {
     double dt;
@@ -115,5 +117,30 @@ mc_v0_result mc_v0_rules_host_action(const uint8_t *state_frame,
                                      const mc_v0_rules_config *config,
                                      const mc_v0_rules_settings *settings,
                                      mc_v0_host_action *output);
+
+/* Pure sensor-geometry port of train/rover_demo.py:RoverFlankTracker.update().
+ * Advances caller-owned 32-point odometry memory to the current tick, writes
+ * 8 bounded [0.0f, 1.0f] polar closeness bins into summary_out[0..7], then
+ * ingests current + historical blindspot obstacles into memory.
+ * Never invokes heuristic rules decision logic.
+ */
+mc_v0_result mc_v0_rules_flank_update(const mc_v0_rules_input *input,
+                                      const mc_v0_rules_config *config,
+                                      const mc_v0_rules_settings *settings,
+                                      mc_v0_rules_memory *memory,
+                                      float *summary_out);
+
+/* Standalone 269-float feature packer for Demo Task #1 history_flank mode.
+ * Writes [cur_norm(64), cur_valid(64), prev_norm(64), delta(64), ego(4),
+ * tof_age_norm(1), flank_bins(8)] into inputs_out[0..268] and updates memory.
+ * On invalid arguments, short input_cap, or non-finite ego/tof_age_s, returns
+ * an error without mutating memory or inputs_out.
+ */
+mc_v0_result mc_v0_rules_pack_history_flank(const mc_v0_rules_input *input,
+                                            const mc_v0_rules_config *config,
+                                            const mc_v0_rules_settings *settings,
+                                            mc_v0_rules_memory *memory,
+                                            float *inputs_out,
+                                            size_t input_cap);
 
 #endif

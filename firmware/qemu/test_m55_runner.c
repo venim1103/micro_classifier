@@ -1038,6 +1038,125 @@ static void test_rules_flank_memory(void) {
           "mem_ttl_expired_allows_right");
 }
 
+static void test_rules_flank_tracker_and_packer(void) {
+    mc_v0_rules_config cfg;
+    mc_v0_rules_settings set;
+    mc_v0_rules_config_default(&cfg);
+    mc_v0_rules_settings_default(&set);
+    cfg.noise_std = 0.0;
+    cfg.latency_ticks = 0u;
+
+    static mc_v0_rules_input in;
+    static mc_v0_rules_memory mem;
+    static float packed[MC_V0_ROVER_HISTORY_FLANK_INPUTS];
+    float summary[MC_V0_FLANK_BINS];
+    mc_v0_rules_memory_reset(&mem);
+
+    /* Tick 0: close obstacle on right edge (col 7, 0.35 m). Summary precedes ingest -> all 0. */
+    fill_floor_frame(&in, &cfg);
+    in.tof_valid[3u * 8u + 7u] = 1u;
+    in.tof_m[3u * 8u + 7u] = 0.35f;
+    check(mc_v0_rules_flank_update(&in, &cfg, &set, &mem, summary) == MC_V0_RULES_OK &&
+              mem.initialized == 1u && mem.count == 1u &&
+              summary[0] == 0.0f && summary[4] == 0.0f && summary[7] == 0.0f,
+          "flank_tick0_zero_before_ingest");
+
+    /* Tick 1: pivot left (w=+1.5) -> obstacle rotates past -22.5 deg into right-front bin [4] + hull [7]. */
+    fill_floor_frame(&in, &cfg);
+    in.tick = 1u;
+    in.time_s = cfg.dt;
+    in.tof_sample_tick = 1u;
+    in.ego_sample_tick = 1u;
+    in.ego[1] = 1.5f;
+    check(mc_v0_rules_flank_update(&in, &cfg, &set, &mem, summary) == MC_V0_RULES_OK &&
+              mem.count == 1u &&
+              summary[4] > 0.75f && summary[4] < 0.82f &&
+              summary[7] > 0.80f && summary[7] < 0.86f &&
+              summary[0] == 0.0f && summary[1] == 0.0f && summary[2] == 0.0f &&
+              summary[3] == 0.0f && summary[5] == 0.0f && summary[6] == 0.0f,
+          "flank_tick1_right_front_and_hull");
+
+    /* Ticks 2..8: continue pivoting left past -55 deg -> obstacle moves into right-mid bin [5]. */
+    for (uint32_t t = 2u; t <= 8u; ++t) {
+        fill_floor_frame(&in, &cfg);
+        in.tick = t;
+        in.time_s = (double)t * cfg.dt;
+        in.tof_sample_tick = t;
+        in.ego_sample_tick = t;
+        in.ego[1] = 1.5f;
+        check(mc_v0_rules_flank_update(&in, &cfg, &set, &mem, summary) == MC_V0_RULES_OK,
+              "flank_pivot_step");
+    }
+    check(mem.count == 1u && summary[4] == 0.0f &&
+              summary[5] > 0.75f && summary[5] < 0.82f &&
+              summary[7] > 0.80f && summary[7] < 0.86f,
+          "flank_tick8_right_mid_transition");
+
+    /* Pack 269-float history_flank vector on tick 9 with a 2-slot history window. */
+    fill_floor_frame(&in, &cfg);
+    in.tick = 9u;
+    in.time_s = 9.0 * cfg.dt;
+    in.tof_sample_tick = 9u;
+    in.tof_age_s = 0.25;
+    in.ego_sample_tick = 9u;
+    in.ego[0] = 0.4f;
+    in.ego[1] = 0.0f;
+    in.ego[2] = 1.5f;
+    in.ego[3] = -0.5f;
+    in.tof_valid[0] = 1u;
+    in.tof_m[0] = 2.0f;
+    in.has_history = 1u;
+    in.history_count = MC_V0_RULES_HISTORY_TICKS;
+    in.history_valid[6] = 1u;
+    in.history_valid[7] = 1u;
+    for (size_t k = 0u; k < 4u; ++k) {
+        in.history_ego[6][k] = in.ego[k];
+        in.history_ego[7][k] = in.ego[k];
+    }
+    for (size_t cell = 0u; cell < MC_V0_RULES_GRID_CELLS; ++cell) {
+        in.history_tof_valid[6][cell] = in.tof_valid[cell];
+        in.history_tof_m[6][cell] = in.tof_m[cell];
+        in.history_tof_valid[7][cell] = in.tof_valid[cell];
+        in.history_tof_m[7][cell] = in.tof_m[cell];
+    }
+    in.history_tof_valid[6][0] = 1u;
+    in.history_tof_m[6][0] = 1.0f;
+
+    check(mc_v0_rules_pack_history_flank(&in, &cfg, &set, &mem, packed,
+                                         MC_V0_ROVER_HISTORY_FLANK_INPUTS) == MC_V0_RULES_OK &&
+              fabsf(packed[0] - 0.5f) < 1e-6f &&
+              packed[64] == 1.0f &&
+              fabsf(packed[128] - 0.25f) < 1e-6f &&
+              fabsf(packed[192] - 0.25f) < 1e-6f &&
+              fabsf(packed[256] - 0.4f) < 1e-6f &&
+              fabsf(packed[258] - 1.5f) < 1e-6f &&
+              fabsf(packed[260] - 0.5f) < 1e-6f &&
+              packed[261 + 5] > 0.75f && packed[261 + 7] > 0.80f,
+          "flank_pack_269_golden");
+
+    /* Negative guards: short cap, NULL args, non-finite ego do not mutate memory. */
+    uint32_t saved_tick = mem.last_tick;
+    uint32_t saved_count = mem.count;
+    check(mc_v0_rules_pack_history_flank(&in, &cfg, &set, &mem, packed,
+                                         MC_V0_ROVER_HISTORY_FLANK_INPUTS - 1u) ==
+                  MC_V0_ERROR_LENGTH &&
+              mem.last_tick == saved_tick && mem.count == saved_count,
+          "flank_pack_short_cap_guard");
+    check(mc_v0_rules_flank_update(NULL, &cfg, &set, &mem, summary) == MC_V0_ERROR_ARGUMENT &&
+              mc_v0_rules_flank_update(&in, &cfg, &set, &mem, NULL) == MC_V0_ERROR_ARGUMENT,
+          "flank_null_arg_guard");
+    in.tick = 10u;
+    in.ego[0] = NAN;
+    check(mc_v0_rules_pack_history_flank(&in, &cfg, &set, &mem, packed,
+                                         MC_V0_ROVER_HISTORY_FLANK_INPUTS) ==
+                  MC_V0_ERROR_DECISION &&
+              mem.last_tick == saved_tick && mem.count == saved_count,
+          "flank_pack_nan_ego_guard");
+    check(mc_v0_rules_flank_update(&in, &cfg, &set, &mem, summary) == MC_V0_RULES_OK &&
+              summary[5] == 0.0f && mem.last_tick == saved_tick && mem.count == saved_count,
+          "flank_update_nan_ego_zero_no_mutate");
+}
+
 typedef struct {
     float values[2];
     mc_v0_result status;
@@ -1507,6 +1626,7 @@ int main(void) {
     test_rules_engine();
     test_host_action_wire_consumer();
     test_rules_flank_memory();
+    test_rules_flank_tracker_and_packer();
     test_nn_trunk_and_infer();
     test_hil_runner();
     if (g_failures == 0) {

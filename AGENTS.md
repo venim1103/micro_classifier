@@ -32,7 +32,7 @@ inner loops, interlocks, and fail-safes.
 
 ## Current Work
 
-Read [REVIEW.md][review] §474-§502 (2026-12-10/12) for the whole-repository
+Read [REVIEW.md][review] §474-§503 (2026-12-10/26) for the whole-repository
 review, cloud verification workbench (`ci.yml`, `lab.yml`, `firmware/qemu/`),
 frozen rover rules + flank-memory baseline (`a3c7e56`: `94/96` 2-seed stress
 episodes passing, `0` collisions, `0` wire/action mismatches across `15,713`
@@ -78,7 +78,9 @@ collisions, `14,118` checked ticks, `0` mismatches; §501), and **zero-HAL C11
 Codex `0` findings; `mc_v0_rules_flank_update` `760 B` / `592 B` stack &
 `mc_v0_rules_pack_history_flank` `712 B` / `80 B` stack at `-Os`, `0` dynamic
 stack; QEMU `mps3-an547` `-O2`/`-Os` PASS; `main` CI `#49015260819` 5/5 PASS,
-`6,853` tests; §502). Historical checkpoints §§1-473 are indexed through the
+`6,853` tests; §502), and **Slice 1 calibration floor (`min_temp=1.0`),
+opt-in selective abstention (`normalized_choice_margin` /
+`evaluate_head_abstention`), and `README.md` sync** (§503). Historical checkpoints §§1-473 are indexed through the
 [REVIEW.md][review] Reading Map; do not append historical checkpoint logs here.
 
 **Active product priority ([DESIGN.md][design] §12):**

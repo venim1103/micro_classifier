@@ -100,6 +100,8 @@ class TrainConfig:
     seed: int = 20261211
     normalize_inputs: bool = True
     calibrate_temperatures: bool = True
+    calibration_min_temp: float = 1.0
+    calibration_max_temp: float = 10.0
     loss: LossConfig = field(default_factory=LossConfig)
 
     def __post_init__(self) -> None:
@@ -111,6 +113,22 @@ class TrainConfig:
             raise ValueError("lr must be finite and > 0")
         if not math.isfinite(self.weight_decay) or self.weight_decay < 0.0:
             raise ValueError("weight_decay must be finite and >= 0")
+        if (
+            type(self.calibration_min_temp) is bool
+            or not isinstance(self.calibration_min_temp, (int, float))
+            or not math.isfinite(self.calibration_min_temp)
+            or self.calibration_min_temp <= 0.0
+        ):
+            raise ValueError("calibration_min_temp must be finite and > 0")
+        if (
+            type(self.calibration_max_temp) is bool
+            or not isinstance(self.calibration_max_temp, (int, float))
+            or not math.isfinite(self.calibration_max_temp)
+            or self.calibration_max_temp < self.calibration_min_temp
+        ):
+            raise ValueError(
+                "calibration_max_temp must be finite and >= calibration_min_temp"
+            )
 
 
 @dataclass
@@ -289,6 +307,131 @@ def evaluate_head_metrics(
     }
 
 
+def normalized_choice_margin(probabilities: np.ndarray) -> np.ndarray:
+    """Return normalized choice margin (p_max - 1/K) / (1 - 1/K) in [0, 1].
+
+    Accepts a 1D probability vector of shape (K,) or 2D matrix of shape (N, K) with
+    K >= 2 and finite rows summing to 1. Distinct from codec-derived confidence.
+    """
+    probs = np.asarray(probabilities, dtype=np.float64)
+    if probs.ndim not in (1, 2) or probs.size == 0 or probs.shape[-1] < 2:
+        raise ValueError("probabilities must have shape (K>=2,) or (N>0, K>=2)")
+    if not np.isfinite(probs).all() or (probs < 0.0).any() or (probs > 1.0).any():
+        raise ValueError("probabilities must be finite and within [0, 1]")
+    if not np.allclose(probs.sum(axis=-1), 1.0, rtol=0.0, atol=1e-5):
+        raise ValueError("probabilities must sum to 1 along the option axis")
+    uniform = 1.0 / probs.shape[-1]
+    margin = (probs.max(axis=-1) - uniform) / (1.0 - uniform)
+    return np.clip(margin, 0.0, 1.0)
+
+
+def _validate_unit_threshold(value: float | None, name: str) -> float | None:
+    if value is None:
+        return None
+    if (
+        type(value) is bool
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or not 0.0 <= float(value) <= 1.0
+    ):
+        raise ValueError(f"{name} must be finite and within [0, 1]")
+    return float(value)
+
+
+def evaluate_head_abstention(
+    head_spec: HeadSpec,
+    probabilities: np.ndarray,
+    *,
+    hard_labels: np.ndarray | None = None,
+    soft_targets: np.ndarray | None = None,
+    min_margin: float | None = None,
+    min_max_prob: float | None = None,
+) -> dict[str, Any]:
+    """Compute opt-in selective coverage and accuracy under margin/probability abstention."""
+    probs = np.asarray(probabilities, dtype=np.float64)
+    k = head_spec.option_count
+    if probs.ndim != 2 or probs.shape[0] == 0 or probs.shape[1] != k:
+        raise ValueError(f"invalid probabilities shape for head {head_spec.name!r}")
+    if (
+        not np.isfinite(probs).all()
+        or (probs < 0.0).any()
+        or (probs > 1.0).any()
+        or not np.allclose(probs.sum(axis=1), 1.0, rtol=0.0, atol=1e-5)
+    ):
+        raise ValueError(f"invalid probability distribution for head {head_spec.name!r}")
+
+    margin_thr = _validate_unit_threshold(min_margin, "min_margin")
+    prob_thr = _validate_unit_threshold(min_max_prob, "min_max_prob")
+
+    if hard_labels is not None:
+        raw_y = np.asarray(hard_labels)
+        if raw_y.ndim != 1 or raw_y.shape[0] != probs.shape[0] or raw_y.dtype.kind not in "iu":
+            raise ValueError(f"invalid hard_labels for head {head_spec.name!r}")
+        raw_y = raw_y.astype(np.int64, copy=False)
+        mask = raw_y >= 0
+        if not mask.any():
+            raise ValueError(f"head {head_spec.name!r} has zero valid evaluation samples")
+        y = raw_y[mask]
+        if (y >= k).any():
+            raise ValueError(f"hard_labels for head {head_spec.name!r} out of range [0, {k - 1}]")
+        p = probs[mask]
+        label_mode = "hard"
+    elif soft_targets is not None:
+        raw_s = np.asarray(soft_targets, dtype=np.float64)
+        if raw_s.shape != probs.shape:
+            raise ValueError(f"invalid soft_targets shape for head {head_spec.name!r}")
+        mask = np.isfinite(raw_s).all(axis=1)
+        if not mask.any():
+            raise ValueError(f"head {head_spec.name!r} has zero valid soft evaluation samples")
+        target_p = raw_s[mask]
+        if (
+            (target_p < 0.0).any()
+            or (target_p > 1.0).any()
+            or not np.allclose(target_p.sum(axis=1), 1.0, rtol=0.0, atol=1e-5)
+        ):
+            raise ValueError(f"invalid soft_targets distribution for head {head_spec.name!r}")
+        p = probs[mask]
+        y = target_p.argmax(axis=1)
+        label_mode = "soft"
+    else:
+        raise ValueError(f"head {head_spec.name!r} requires hard_labels or soft_targets")
+
+    preds = p.argmax(axis=1)
+    correct = preds == y
+    max_probs = p.max(axis=1)
+    margins = normalized_choice_margin(p)
+
+    abstained = np.zeros(len(y), dtype=bool)
+    if margin_thr is not None:
+        abstained |= margins < margin_thr
+    if prob_thr is not None:
+        abstained |= max_probs < prob_thr
+    accepted = ~abstained
+
+    n_valid = len(y)
+    accepted_count = int(accepted.sum())
+    abstained_count = int(abstained.sum())
+    selective_acc = float(correct[accepted].mean()) if accepted_count > 0 else None
+    selective_err = (1.0 - selective_acc) if selective_acc is not None else None
+
+    return {
+        "question_id": head_spec.question_id,
+        "answer_type": head_spec.answer_type,
+        "label_mode": label_mode,
+        "sample_count": n_valid,
+        "accepted_count": accepted_count,
+        "abstained_count": abstained_count,
+        "coverage": float(accepted_count / n_valid),
+        "overall_accuracy": float(correct.mean()),
+        "selective_accuracy": selective_acc,
+        "selective_error": selective_err,
+        "mean_normalized_margin": float(margins.mean()),
+        "mean_max_probability": float(max_probs.mean()),
+        "min_margin": margin_thr,
+        "min_max_prob": prob_thr,
+    }
+
+
 def evaluate_student(
     model: MicroClassifier,
     split: DatasetSplit,
@@ -361,38 +504,116 @@ def _fit_single_head_temperature(
     else:
         return 1.0
 
-    with torch.no_grad():
-        base_nll = float(loss_fn(torch.zeros((), dtype=torch.float64)).item())
+    if math.isclose(log_min, log_max, rel_tol=0.0, abs_tol=1e-12):
+        return float(math.exp(log_min))
 
-    log_t_param = torch.zeros((), dtype=torch.float64, requires_grad=True)
-    optimizer = torch.optim.LBFGS(
-        [log_t_param], lr=0.5, max_iter=max_iter, line_search_fn="strong_wolfe"
-    )
+    def eval_scalar(u: float) -> float:
+        with torch.no_grad():
+            return float(loss_fn(torch.tensor(u, dtype=torch.float64)).item())
 
-    def closure() -> torch.Tensor:
-        optimizer.zero_grad()
-        loss = loss_fn(log_t_param)
-        loss.backward()
-        return loss
+    # Deterministic bounded log-grid seed avoids L-BFGS stalls when 0.0 lies outside
+    # [log_min, log_max] or at boundary clamps with zero gradient.
+    grid_points = 65
+    grid_u = [log_min + (log_max - log_min) * idx / (grid_points - 1) for idx in range(grid_points)]
+    grid_losses = [eval_scalar(u) for u in grid_u]
+    best_idx = min(range(grid_points), key=lambda idx: (grid_losses[idx], abs(grid_u[idx])))
+    seed_log_t = grid_u[best_idx]
 
-    optimizer.step(closure)
-    with torch.no_grad():
-        clamped_log_t = log_t_param.clamp(log_min, log_max)
-        opt_nll = float(loss_fn(clamped_log_t).item())
-        if math.isfinite(opt_nll) and opt_nll <= base_nll:
-            return float(torch.exp(clamped_log_t).item())
-    return 1.0
+    # Golden-section refinement within the winning grid bracket guarantees smooth convergence
+    # even at exact boundary clamps.
+    lo = grid_u[max(0, best_idx - 1)]
+    hi = grid_u[min(grid_points - 1, best_idx + 1)]
+    inv_phi = (math.sqrt(5.0) - 1.0) / 2.0
+    c = hi - inv_phi * (hi - lo)
+    d = lo + inv_phi * (hi - lo)
+    fc = eval_scalar(c)
+    fd = eval_scalar(d)
+    for _ in range(min(max_iter, 48)):
+        if fc <= fd:
+            hi, d, fd = d, c, fc
+            c = hi - inv_phi * (hi - lo)
+            fc = eval_scalar(c)
+        else:
+            lo, c, fc = c, d, fd
+            d = lo + inv_phi * (hi - lo)
+            fd = eval_scalar(d)
+    golden_log_t = 0.5 * (lo + hi)
+
+    candidates = [log_min, log_max, seed_log_t, golden_log_t]
+    if log_min <= 0.0 <= log_max:
+        candidates.append(0.0)
+
+    # Polish strictly interior seeds with L-BFGS for fast quadratic local convergence.
+    if log_min < golden_log_t < log_max:
+        log_t_param = torch.tensor(golden_log_t, dtype=torch.float64, requires_grad=True)
+        optimizer = torch.optim.LBFGS(
+            [log_t_param], lr=0.5, max_iter=max_iter, line_search_fn="strong_wolfe"
+        )
+
+        def closure() -> torch.Tensor:
+            optimizer.zero_grad()
+            loss = loss_fn(log_t_param)
+            loss.backward()
+            return loss
+
+        optimizer.step(closure)
+        with torch.no_grad():
+            lbfgs_u = float(log_t_param.clamp(log_min, log_max).item())
+            if math.isfinite(lbfgs_u):
+                candidates.append(lbfgs_u)
+
+    scored: list[tuple[float, float, float]] = []
+    for cand_u in candidates:
+        cand_loss = eval_scalar(cand_u)
+        if math.isfinite(cand_loss):
+            scored.append((cand_loss, abs(cand_u), cand_u))
+
+    if not scored:
+        fallback_u = min(max(0.0, log_min), log_max)
+        return float(math.exp(fallback_u))
+
+    best_loss, _, best_u = min(scored)
+    # Snap cleanly to exact bounds (or T=1.0 when in bounds) on near-equal ties.
+    for snap_u in (log_min, log_max, *((0.0,) if log_min <= 0.0 <= log_max else ())):
+        if (
+            math.isclose(best_u, snap_u, rel_tol=0.0, abs_tol=1e-6)
+            and eval_scalar(snap_u) <= best_loss + 1e-12
+        ):
+            best_u = snap_u
+            break
+    return float(math.exp(best_u))
 
 
 def fit_head_temperatures(
     model: MicroClassifier,
     val_split: DatasetSplit,
     *,
-    min_temp: float = 0.05,
+    min_temp: float = 1.0,
     max_temp: float = 10.0,
     max_iter: int = 100,
 ) -> dict[str, float]:
-    """Fit one positive scalar temperature T_q per head on val_split minimizing NLL."""
+    """Fit one positive scalar temperature T_q per head on val_split minimizing NLL.
+
+    Defaults to min_temp=1.0 so separable high-accuracy heads cannot collapse T -> 0
+    and over-amplify folded head weights/biases.
+    """
+    if (
+        type(min_temp) is bool
+        or not isinstance(min_temp, (int, float))
+        or not math.isfinite(min_temp)
+        or min_temp <= 0.0
+    ):
+        raise ValueError("min_temp must be finite and > 0")
+    if (
+        type(max_temp) is bool
+        or not isinstance(max_temp, (int, float))
+        or not math.isfinite(max_temp)
+        or max_temp < min_temp
+    ):
+        raise ValueError("max_temp must be finite and >= min_temp")
+    if type(max_iter) is not int or max_iter < 1:
+        raise ValueError("max_iter must be a positive integer")
+
     val_split.validate(model.task_spec)
     was_training = model.training
     model.eval()
@@ -402,8 +623,8 @@ def fit_head_temperatures(
     if was_training:
         model.train()
 
-    log_min = math.log(min_temp)
-    log_max = math.log(max_temp)
+    log_min = math.log(float(min_temp))
+    log_max = math.log(float(max_temp))
     temperatures: dict[str, float] = {}
 
     for head in model.task_spec.heads:
@@ -542,7 +763,12 @@ def train_student(
     test_pre = evaluate_student(model, test_split) if test_split is not None else None
 
     if cfg.calibrate_temperatures:
-        temperatures = fit_head_temperatures(model, val_split)
+        temperatures = fit_head_temperatures(
+            model,
+            val_split,
+            min_temp=cfg.calibration_min_temp,
+            max_temp=cfg.calibration_max_temp,
+        )
     else:
         temperatures = {head.name: 1.0 for head in task_spec.heads}
 

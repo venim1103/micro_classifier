@@ -21,10 +21,14 @@ from train import (
     StudentSpec,
     TaskSpec,
     TrainConfig,
+    evaluate_head_abstention,
+    evaluate_student,
+    fit_head_temperatures,
     fold_student_batchnorm,
     fold_temperatures_into_heads,
     load_checkpoint,
     make_split_manifest,
+    normalized_choice_margin,
     resolve_architecture,
     save_training_artifacts,
     train_student,
@@ -394,3 +398,175 @@ def test_conv2d_mlp_soft_teacher_and_mixed_supervision_convergence():
         result.metrics["val_post_calibration"]["mean_nll"]
         <= result.metrics["val_pre_calibration"]["mean_nll"] + 1e-6
     )
+
+
+def _make_fixed_logit_student(
+    logits_choice: np.ndarray,
+    logits_noul: np.ndarray,
+) -> tuple[MicroClassifier, np.ndarray]:
+    """Build a tiny linear MicroClassifier whose heads emit exact caller-specified logits."""
+    heads = (
+        HeadSpec(1, "flag", "noul", ("false", "true")),
+        HeadSpec(2, "mode", "choice", ("a", "b", "c")),
+    )
+    # Input vector encodes desired logits directly: x = [z_noul, z_a, z_b, z_c]
+    task = TaskSpec("fixed_logits", (4,), heads)
+    spec = StudentSpec.mlp((4,), final_activation="none", batch_norm=False)
+    model = MicroClassifier(task, spec)
+    with torch.no_grad():
+        trunk_linear = model.linear_blocks[0].linear
+        trunk_linear.weight.copy_(torch.eye(4))
+        trunk_linear.bias.zero_()
+
+        noul_head = model.heads[0]
+        noul_head.weight.zero_()
+        noul_head.weight[0, 0] = 1.0
+        noul_head.bias.zero_()
+
+        choice_head = model.heads[1]
+        choice_head.weight.zero_()
+        choice_head.weight[0, 1] = 1.0
+        choice_head.weight[1, 2] = 1.0
+        choice_head.weight[2, 3] = 1.0
+        choice_head.bias.zero_()
+    model.eval()
+    x = np.concatenate((logits_noul[:, None], logits_choice), axis=1).astype(np.float32)
+    return model, x
+
+
+def test_fit_head_temperatures_defaults_to_min_temp_1_and_handles_off_one_bounds():
+    # Separable 100%-accurate noul head (would drive unconstrained T -> 0) paired with an
+    # overconfident choice head (7/10 right with sharp logit gap 5.0 -> optimal T > 1.5).
+    n = 10
+    logits_noul = np.array([1.5 if i % 2 == 0 else -1.5 for i in range(n)], dtype=np.float32)
+    y_noul = np.array([1 if i % 2 == 0 else 0 for i in range(n)], dtype=np.int64)
+
+    logits_choice = np.tile(np.array([5.0, 0.0, -1.0], dtype=np.float32), (n, 1))
+    y_choice = np.array([0] * 7 + [1] * 3, dtype=np.int64)
+
+    model, x = _make_fixed_logit_student(logits_choice, logits_noul)
+    val = DatasetSplit(inputs=x, hard_labels={"flag": y_noul, "mode": y_choice})
+
+    pre = evaluate_student(model, val)
+    temps = fit_head_temperatures(model, val)
+    post = evaluate_student(model, val, temperatures=temps)
+
+    # Default min_temp=1.0 prevents separable head weight blow-up.
+    assert temps["flag"] == pytest.approx(1.0)
+    # Overconfident head softens to reduce NLL, ECE, and Brier while preserving accuracy.
+    assert temps["mode"] > 1.5
+    assert post["heads"]["mode"]["nll"] < pre["heads"]["mode"]["nll"]
+    assert post["heads"]["mode"]["ece"] < pre["heads"]["mode"]["ece"]
+    assert post["heads"]["mode"]["brier"] < pre["heads"]["mode"]["brier"]
+    assert post["heads"]["mode"]["accuracy"] == pytest.approx(pre["heads"]["mode"]["accuracy"])
+    assert post["mean_nll"] <= pre["mean_nll"] + 1e-9
+
+    # Explicit opt-in min_temp < 1.0 still sharpens separable head when requested.
+    sharpened = fit_head_temperatures(model, val, min_temp=0.25, max_temp=5.0)
+    assert sharpened["flag"] == pytest.approx(0.25)
+
+    # Off-1.0 intervals (1.0 outside [min_temp, max_temp]) must converge inside bounds.
+    high_bounds = fit_head_temperatures(model, val, min_temp=2.0, max_temp=8.0)
+    assert 2.0 <= high_bounds["flag"] <= 8.0
+    assert high_bounds["flag"] == pytest.approx(2.0)
+    assert 2.0 < high_bounds["mode"] < 8.0
+
+    low_bounds = fit_head_temperatures(model, val, min_temp=0.2, max_temp=0.5)
+    assert low_bounds["flag"] == pytest.approx(0.2)
+    assert low_bounds["mode"] == pytest.approx(0.5)
+
+    pinned = fit_head_temperatures(model, val, min_temp=2.5, max_temp=2.5)
+    assert pinned["flag"] == pytest.approx(2.5)
+    assert pinned["mode"] == pytest.approx(2.5)
+
+    # Validation errors on invalid bounds / TrainConfig bounds.
+    for kwargs in (
+        {"min_temp": 0.0},
+        {"min_temp": -1.0},
+        {"min_temp": float("nan")},
+        {"min_temp": True},
+        {"min_temp": 3.0, "max_temp": 2.0},
+        {"max_temp": float("inf")},
+        {"max_iter": 0},
+        {"max_iter": True},
+    ):
+        with pytest.raises(ValueError):
+            fit_head_temperatures(model, val, **kwargs)
+
+    with pytest.raises(ValueError, match="calibration_min_temp"):
+        TrainConfig(calibration_min_temp=0.0)
+    with pytest.raises(ValueError, match="calibration_max_temp"):
+        TrainConfig(calibration_min_temp=3.0, calibration_max_temp=2.0)
+
+
+def test_normalized_choice_margin_and_evaluate_head_abstention():
+    # 1D and 2D normalized choice margins.
+    assert float(normalized_choice_margin(np.array([0.5, 0.5]))) == pytest.approx(0.0)
+    assert float(normalized_choice_margin(np.array([1.0, 0.0]))) == pytest.approx(1.0)
+    assert float(normalized_choice_margin(np.array([0.75, 0.25]))) == pytest.approx(0.5)
+
+    probs_4 = np.array(
+        [
+            [0.91, 0.03, 0.03, 0.03],  # correct, high margin (0.88)
+            [0.40, 0.30, 0.20, 0.10],  # wrong, low margin (0.20)
+            [0.70, 0.10, 0.10, 0.10],  # correct, medium margin (0.60)
+            [0.25, 0.25, 0.25, 0.25],  # masked (-1) sample ignored
+        ],
+        dtype=np.float64,
+    )
+    margins = normalized_choice_margin(probs_4)
+    assert margins.shape == (4,)
+    assert margins == pytest.approx([0.88, 0.20, 0.60, 0.0])
+
+    head = HeadSpec(2, "clear_sector", "choice", ("left", "centre", "right", "none"))
+    hard_y = np.array([0, 1, 0, -1], dtype=np.int64)
+    abstain = evaluate_head_abstention(
+        head,
+        probs_4,
+        hard_labels=hard_y,
+        min_margin=0.50,
+    )
+    assert abstain["label_mode"] == "hard"
+    assert abstain["sample_count"] == 3
+    assert abstain["accepted_count"] == 2
+    assert abstain["abstained_count"] == 1
+    assert abstain["coverage"] == pytest.approx(2.0 / 3.0)
+    assert abstain["overall_accuracy"] == pytest.approx(2.0 / 3.0)
+    assert abstain["selective_accuracy"] == pytest.approx(1.0)
+    assert abstain["selective_error"] == pytest.approx(0.0)
+    assert abstain["mean_normalized_margin"] == pytest.approx((0.88 + 0.20 + 0.60) / 3.0)
+
+    # Soft-target support and all-abstain edge case -> selective_accuracy/error are None.
+    soft_t = np.array(
+        [
+            [0.9, 0.05, 0.025, 0.025],
+            [0.1, 0.7, 0.1, 0.1],
+            [0.8, 0.1, 0.05, 0.05],
+            [np.nan, np.nan, np.nan, np.nan],
+        ],
+        dtype=np.float64,
+    )
+    all_abstain = evaluate_head_abstention(
+        head,
+        probs_4,
+        soft_targets=soft_t,
+        min_max_prob=0.95,
+    )
+    assert all_abstain["label_mode"] == "soft"
+    assert all_abstain["accepted_count"] == 0
+    assert all_abstain["abstained_count"] == 3
+    assert all_abstain["coverage"] == pytest.approx(0.0)
+    assert all_abstain["selective_accuracy"] is None
+    assert all_abstain["selective_error"] is None
+
+    # Fail-closed validation on bad distributions and thresholds.
+    with pytest.raises(ValueError):
+        normalized_choice_margin(np.array([0.6, 0.6]))
+    with pytest.raises(ValueError):
+        normalized_choice_margin(np.array([1.0]))
+    with pytest.raises(ValueError):
+        evaluate_head_abstention(head, probs_4, hard_labels=hard_y, min_margin=1.2)
+    with pytest.raises(ValueError):
+        evaluate_head_abstention(head, probs_4, hard_labels=hard_y, min_max_prob=True)
+    with pytest.raises(ValueError):
+        evaluate_head_abstention(head, probs_4)

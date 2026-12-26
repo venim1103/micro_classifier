@@ -2346,6 +2346,39 @@ decision logic (squash-merged via **PR `#1`** at **`c6feed3`**):
   compilation remain blocked on user hardware and licence readiness. All
   qualification and command-admission flags remain `false`.
 
+## 503. Temperature Calibration Floor (`min_temp=1.0`), Selective Abstention Helper & README Sync (2026-12-26)
+
+Hardened Slice 1 post-hoc temperature scaling, added an opt-in selective
+abstention diagnostic helper, and resolved a stale opening disclaimer in
+`README.md` with zero changes to `firmware/`, `interface/`, `export/`, or
+`metrics.json` schemas:
+
+- **Temperature calibration floor & bounded optimizer (`train/trainer.py`,
+  `train/rover_demo.py`, `tests/test_train_harness.py`):**
+  - Raised `fit_head_temperatures()` default from `min_temp=0.05` to
+    `min_temp=1.0` so separable high-accuracy heads cannot collapse `T -> 0.05`
+    and over-amplify folded head weights/biases (`W_q / T_q`, `b_q / T_q`).
+  - Added `TrainConfig.calibration_min_temp` (`1.0`) and
+    `TrainConfig.calibration_max_temp` (`10.0`) with fail-closed validation,
+    forwarded through `train_student()` and `train/rover_demo.py` DAgger rounds.
+  - Seeded `_fit_single_head_temperature()` from a deterministic 65-point
+    log-grid plus golden-section bracket refinement before interior L-BFGS
+    polishing, preventing boundary zero-gradient stalls when `T = 1.0` lies
+    outside `[min_temp, max_temp]` while preserving `val_post["mean_nll"] <=
+    val_pre["mean_nll"]` when `1.0` is in bounds.
+- **Opt-in selective abstention diagnostics (`train/trainer.py`,
+  `train/__init__.py`, `tests/test_train_harness.py`):**
+  - Added `normalized_choice_margin()` (`(p_max - 1/K) / (1 - 1/K)` in `[0, 1]`,
+    distinct from codec-derived confidence) and `evaluate_head_abstention()`
+    (computing coverage, abstained count, selective accuracy/error, and mean
+    margin/probability on hard or soft targets).
+- **Documentation consistency (`README.md`, `AGENTS.md`, `REVIEW.md`):**
+  - Updated `README.md` opening paragraph (lines 9–14) to match the existing
+    Slices 1–4 status table while keeping all external/hardware qualification
+    boundaries explicit (`reviewed task datasets`, `ST Edge AI Core NPU
+    compilation`, `qualified models`, and `physical STM32 board measurements`
+    remain unestablished; all qualification flags remain `false`).
+
 ## Sources
 
 [Complete original bibliography and reference definitions][original-review-sources].

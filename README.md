@@ -8,9 +8,10 @@ ground rover pilot as its first demonstration task and baseline harness.
 
 **This is research tooling, not deployed robot firmware.** The simulator,
 provisional protocol, portable C11 references (including a deterministic rover
-baseline), and host export/teacher tooling work; the generic student training
-and C11 neural trunk harness, trained models, reviewed task datasets, and
-physical STM32 board measurements do not yet exist.
+baseline and zero-HAL INT8 trunk/HIL scaffold), config-driven student training
+harness (`train/`), and host export/teacher tooling work on synthetic demos and
+QEMU `mps3-an547`; reviewed task datasets, ST Edge AI Core NPU compilation,
+qualified models, and physical STM32 board measurements do not yet exist.
 
 ## The Rover Pilot
 

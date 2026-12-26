@@ -809,6 +809,8 @@ def train_and_export_rover_demo(
                 seed=cfg.seed + round_idx + 1,
                 normalize_inputs=cfg.normalize_inputs,
                 calibrate_temperatures=cfg.calibrate_temperatures,
+                calibration_min_temp=cfg.calibration_min_temp,
+                calibration_max_temp=cfg.calibration_max_temp,
                 loss=cfg.loss,
             )
             result = train_student(
